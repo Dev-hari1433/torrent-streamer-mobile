@@ -2,6 +2,8 @@ package io.github.devhari1433.torrentstreamer.e2e
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -134,6 +136,7 @@ class StreamingTest {
         assertTrue("not playing in the background", isPlaying())
         view(null)
         assertTrue("background play restarted the film", position() >= before + 5_000)
+        assertPictureMoves()
 
         press("Pause")
         device.wait(Until.hasObject(By.desc("Play")), 5_000)
@@ -167,21 +170,20 @@ class StreamingTest {
     /** A change to mobile data asks first, then the same stream goes on. */
     @Test
     fun d_mobileData() {
-        shell("svc wifi disable")
-        Thread.sleep(3_000)
+        wifi(false)
         view(argument("film"))
         find(By.text("Allow mobile data for this stream?"))
         shot("mobile-data")
         tap(By.text("Wait for Wi-Fi"))
         find(By.text("Waiting for Wi-Fi."))
-        shell("svc wifi enable")
+        wifi(true)
         awaitPlaying()
 
         // The answer was for that stream only.
         view(argument("film"))
         Thread.sleep(1_000)
         awaitPlaying()
-        shell("svc wifi disable")
+        wifi(false)
         tap(By.text("Allow"), 30_000)
         // Behind the 64 MiB buffer, so this needs the mobile connection.
         seek(0.8)
@@ -308,6 +310,18 @@ class StreamingTest {
 
     private fun argument(name: String): String =
         requireNotNull(arguments.getString(name)) { "missing argument $name" }
+
+    /** Switches Wi-Fi and waits for the change, so that a phone that refuses is not taken for a fault of the app. */
+    private fun wifi(on: Boolean) {
+        shell("svc wifi ${if (on) "enable" else "disable"}")
+        val manager = instrumentation.targetContext.getSystemService(ConnectivityManager::class.java)
+        val transport = if (on) NetworkCapabilities.TRANSPORT_WIFI else NetworkCapabilities.TRANSPORT_CELLULAR
+        val end = SystemClock.uptimeMillis() + 60_000
+        while (manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(transport) != true) {
+            assertTrue("Wi-Fi did not turn ${if (on) "on" else "off"}", SystemClock.uptimeMillis() < end)
+            Thread.sleep(200)
+        }
+    }
 
     private fun shell(command: String): String = device.executeShellCommand(command)
 

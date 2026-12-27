@@ -93,6 +93,12 @@ sh 'settings put secure immersive_mode_confirmations confirmed'
 # Android 8 cannot clear the log, which only makes it longer.
 "$adb" logcat -c || true
 
+# Before Android 10 only root may switch Wi-Fi from a command, which the test of mobile data does.
+if [ "$sdk" -lt 29 ]; then
+  "$adb" root >/dev/null
+  "$adb" wait-for-device
+fi
+
 echo '--- screens and playback'
 sh "am instrument -w -r -e film '${magnet[Film]}' -e show '${magnet[Show]}' $app.e2e/androidx.test.runner.AndroidJUnitRunner" \
   | tee "$out/instrumentation.txt" | grep -E '^(INSTRUMENTATION_STATUS: (test|stack)=|INSTRUMENTATION_(RESULT|CODE)|OK|FAILURES|Tests run)|AssertionError|StreamingTest\.kt' || true
