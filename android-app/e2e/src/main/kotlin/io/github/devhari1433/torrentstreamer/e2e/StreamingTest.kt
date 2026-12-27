@@ -116,7 +116,7 @@ class StreamingTest {
             Thread.sleep(2_000)
         }
         val x = device.displayWidth / 2
-        device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 4, 20)
+        repeat(2) { device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 4, 20) }
         find(By.text("Pieces"))
         shot("stats-map")
         device.pressBack()

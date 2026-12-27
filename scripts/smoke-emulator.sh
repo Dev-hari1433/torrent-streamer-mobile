@@ -90,7 +90,8 @@ done
 sh 'wm dismiss-keyguard'
 # The system's own message about full screen would cover the first video.
 sh 'settings put secure immersive_mode_confirmations confirmed'
-"$adb" logcat -c
+# Android 8 cannot clear the log, which only makes it longer.
+"$adb" logcat -c || true
 
 echo '--- screens and playback'
 sh "am instrument -w -r -e film '${magnet[Film]}' -e show '${magnet[Show]}' $app.e2e/androidx.test.runner.AndroidJUnitRunner" \
@@ -113,49 +114,80 @@ sockets() { sh 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6' |
 services() { sh "dumpsys activity services $app" | grep ServiceRecord || true; }
 leftovers() { sh "ls -A $data/cache/torrent_stream 2>/dev/null"; }
 
-start_film
-# Android itself sends this after a notification goes away.
-if [ "$sdk" -ge 29 ]; then sh 'cmd media_session dispatch stop'; else sh 'media dispatch stop'; fi
-sleep 2
-playing || { echo 'error: another app could stop the player' >&2; exit 1; }
-[ -n "$(sockets)" ] || { echo 'error: the socket check sees nothing while streaming' >&2; exit 1; }
-[ -n "$(services)" ] || { echo 'error: the service check sees nothing while streaming' >&2; exit 1; }
-if [ "$sdk" -ge 31 ]; then
-  task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
-else
-  task=$(sh 'am stack list' | awk -v app="$app/" '/^Stack id=/ { sub("id=", "", $2); id = $2 } index($0, app) { print id; exit }')
-fi
-[ -n "$task" ] || { echo 'error: the task was not found' >&2; exit 1; }
-sh "am stack remove $task"
-until_ok 3 'the service survived the removal of the task' '[ -z "$(services)" ]'
-until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; exit 1; }
-[ -z "$(leftovers)" ] || { echo "error: left in the cache: $(leftovers)" >&2; exit 1; }
-echo 'swiping the app away ends the service, the sockets and the cache'
+# Each check runs whatever became of the others, so that one run reports every problem.
+stop_command() {
+  start_film || return 1
+  # Android itself sends this after a notification goes away.
+  if [ "$sdk" -ge 29 ]; then sh 'cmd media_session dispatch stop'; else sh 'media dispatch stop'; fi
+  sleep 2
+  playing || { echo 'another app could stop the player' >&2; return 1; }
+}
 
-# Leaving the app while the video loads must neither crash it nor lose the stream.
-sh "am start -W -a android.intent.action.VIEW -d '${magnet[Film]}' $app/.MainActivity" >/dev/null
-sh 'input keyevent KEYCODE_HOME'
-pid=$(sh "pidof $app")
-sleep 10
-sh "am start -W -n $app/.MainActivity" >/dev/null
+swipe_away() {
+  start_film || return 1
+  [ -n "$(sockets)" ] || { echo 'the socket check sees nothing while streaming' >&2; return 1; }
+  [ -n "$(services)" ] || { echo 'the service check sees nothing while streaming' >&2; return 1; }
+  local task
+  if [ "$sdk" -ge 31 ]; then
+    task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+  else
+    task=$(sh 'am stack list' | awk -v app="$app/" '/^Stack id=/ { sub("id=", "", $2); id = $2 } index($0, app) { print id; exit }')
+  fi
+  [ -n "$task" ] || { echo 'the task was not found' >&2; return 1; }
+  sh "am stack remove $task"
+  # It takes 2 seconds on the busy emulator, and asking for it takes another one.
+  until_ok 10 'the service survived the removal of the task' '[ -z "$(services)" ]' || return 1
+  until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; return 1; }
+  [ -z "$(leftovers)" ] || { echo "left in the cache: $(leftovers)" >&2; return 1; }
+}
+
 ready() { sh 'dumpsys media_session' | grep -A8 "package=$app" | grep -qE 'state=([A-Z]+\()?[23]'; }
-until_ok 60 'the stream was lost after leaving the app' ready
-[ "$(sh "pidof $app")" = "$pid" ] || { echo 'error: the app crashed in the background' >&2; exit 1; }
-echo 'a stream survives leaving the app while it loads'
+leave_while_loading() {
+  sh "am force-stop $app"
+  sh "am start -W -a android.intent.action.VIEW -d '${magnet[Film]}' $app/.MainActivity" >/dev/null
+  sh 'input keyevent KEYCODE_HOME'
+  local pid
+  pid=$(sh "pidof $app")
+  sleep 10
+  sh "am start -W -n $app/.MainActivity" >/dev/null
+  until_ok 60 'the stream was lost after leaving the app' ready || return 1
+  [ "$(sh "pidof $app")" = "$pid" ] || { echo 'the app crashed in the background' >&2; return 1; }
+}
 
-start_film
-sh "kill -9 \$(pidof $app)"
-# What a crash in DISK mode can leave.
-sh "mkdir -p $data/cache/torrent_stream/s-old && echo x >$data/cache/torrent_stream/s-old/ring.bin && chown -R $uid:$uid $data/cache/torrent_stream && restorecon -RF $data/cache"
-[ -n "$(leftovers)" ]
-sh "am start -W -n $app/.MainActivity" >/dev/null
-until_ok 10 'the start did not clean the old cache' '[ -z "$(leftovers)" ]'
-echo 'the first start after a crash cleans the cache'
+crash() {
+  start_film || return 1
+  sh "kill -9 \$(pidof $app)"
+  # What a crash in DISK mode can leave.
+  sh "mkdir -p $data/cache/torrent_stream/s-old && echo x >$data/cache/torrent_stream/s-old/ring.bin && chown -R $uid:$uid $data/cache/torrent_stream && restorecon -RF $data/cache"
+  [ -n "$(leftovers)" ] || { echo 'the leftovers were not created' >&2; return 1; }
+  sh "am start -W -n $app/.MainActivity" >/dev/null
+  until_ok 10 'the start did not clean the old cache' '[ -z "$(leftovers)" ]'
+}
 
-files=$(sh "find $data /sdcard/Android/data/$app -type f -size +1024k 2>/dev/null | grep -v profile || true")
-[ -z "$files" ] || { echo "error: large files are left: $files" >&2; exit 1; }
-"$adb" logcat -d >"$out/logcat.txt"
-if grep -iE 'bearer [a-z0-9]' "$out/logcat.txt"; then echo 'error: the token is in the log' >&2; exit 1; fi
-echo 'the checks from this side pass'
-[ $screens = 0 ] || { echo 'error: the tests of the screens failed, see above' >&2; exit 1; }
+no_large_files() {
+  local files
+  files=$(sh "find $data /sdcard/Android/data/$app -type f -size +1024k 2>/dev/null | grep -v profile || true")
+  [ -z "$files" ] || { echo "$files" >&2; return 1; }
+}
+
+no_token_in_log() {
+  "$adb" logcat -d >"$out/logcat.txt"
+  ! grep -iE 'bearer [a-z0-9]' "$out/logcat.txt"
+}
+
+no_app_crash() { ! grep -A3 'FATAL EXCEPTION' "$out/logcat.txt" | grep "Process: $app,"; }
+
+failed=$screens
+check() { # <function> <what it shows>
+  if "$1"; then echo "ok: $2"; else echo "error: not true: $2" >&2; failed=1; fi
+}
+check stop_command 'a stop from another app does not end the film'
+check swipe_away 'swiping the app away ends the service, the sockets and the cache'
+check leave_while_loading 'a stream survives leaving the app while it loads'
+check crash 'the first start after a crash cleans the cache'
+check no_large_files 'no large file is left'
+check no_token_in_log 'the token is not in the log'
+check no_app_crash 'the app did not crash'
+[ $screens = 0 ] || echo 'error: the tests of the screens failed, see above' >&2
+[ $failed = 0 ] || exit 1
 echo PASS
