@@ -499,7 +499,6 @@ func TestNetworkChangeReconnects(t *testing.T) {
 	n := online
 	n.Generation = 2
 	h.SetNetwork(n)
-	h.Session.t.AddPeers(peers) // A tracker would return them again.
 	h.read(300*mib, mib)
 	for _, p := range h.Session.t.PeerConns() {
 		if slices.Contains(old, p) {

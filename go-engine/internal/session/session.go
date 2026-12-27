@@ -285,10 +285,13 @@ func (s *Session) SetNetwork(n Network) {
 	if !moved || !n.Connected {
 		return
 	}
-	// Sockets of the old network are dead but would take minutes to time out.
+	// Sockets of the old network are dead but would take minutes to time out. The library
+	// forgets a peer when its connection closes, so the peers are added again.
+	known := s.t.KnownSwarm()
 	for _, c := range s.t.PeerConns() {
 		c.Close()
 	}
+	s.t.AddPeers(known)
 	s.t.Reannounce()
 	if info := s.t.Info(); info != nil && isPrivate(info) {
 		return
