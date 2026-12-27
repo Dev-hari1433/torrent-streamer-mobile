@@ -68,9 +68,11 @@ func (e *Engine) ExportMetadata(sessionID string) (string, error)
 func (e *Engine) SelectFile(sessionID string, fileIndex int32, policyJSON string) (string, error)
 
 // SetNetwork reports the current default network (NetworkState JSON).
+// Until the first call the engine downloads nothing.
 func (e *Engine) SetNetwork(networkJSON string) error
 
 // SetUploadLimit changes the upload cap at once, also for the current stream.
+// The minimum is 16384.
 func (e *Engine) SetUploadLimit(bytesPerSec int64) error
 
 // SetMemoryPressure applies level 0 (normal) to 3 (critical).
@@ -321,7 +323,7 @@ The Phase 2 server must pass: each row of 2.3 and 2.5; offsets above 4 GiB; the 
 | `STATE` | `{"from": "PREBUFFERING", "to": "STREAMING", "reason": "PLAYHEAD_READY"}` |
 | `METADATA_READY` | Section 3.2 |
 | `TELEMETRY` | Section 3.3 |
-| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK` |
+| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK`. Go sends `NO_PEERS` (none for 20 seconds) and `RING_SHRUNK`; Kotlin adds the other two, as only it knows the duration and restarts the stream in another mode |
 | `ERROR` | `{"code": "E_META_TIMEOUT", "fatal": true}` |
 
 States: `IDLE`, `RESOLVING_META`, `SELECTING_FILE`, `PREBUFFERING`, `STREAMING`, `SEEKING`, `STOPPING`, `CLEANED_UP`.
@@ -350,7 +352,7 @@ States: `IDLE`, `RESOLVING_META`, `SELECTING_FILE`, `PREBUFFERING`, `STREAMING`,
 
 ### 3.3 TELEMETRY
 
-Sent every second while a session is active, every 5 seconds when the UI is hidden.
+Sent every `telemetryIntervalMs` while a session is active.
 
 ```json
 {

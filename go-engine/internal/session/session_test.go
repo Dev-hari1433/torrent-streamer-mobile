@@ -216,6 +216,10 @@ func TestPlaysToTheEnd(t *testing.T) {
 	if u := h.store.Usage(); u.Slots != 64 || u.Used > 64 {
 		t.Errorf("%+v", u)
 	}
+	// S8 and S9: nothing outside the window is requested.
+	if d := h.store.Usage().DiscardedBytes; d > 2*mib {
+		t.Errorf("%d bytes had no slot", d)
+	}
 	if err := h.Stop(3 * time.Second); err != nil {
 		t.Error(err)
 	}
@@ -263,7 +267,7 @@ func TestLargeFileAndMidPieceStart(t *testing.T) {
 	h.read(39<<30, mib)
 }
 
-// S6: opening must not hash the whole torrent, and S9: many seeks leave no readers.
+// S9: many seeks leave no readers behind.
 func TestManySeeks(t *testing.T) {
 	testkit.CheckLeaks(t)
 	seeks := 500
@@ -291,6 +295,47 @@ func TestManySeeks(t *testing.T) {
 	h.client.CloseIdleConnections()
 	if n, ok := testkit.Settle(before+8, 5*time.Second); !ok {
 		t.Errorf("goroutines grew from %d to %d", before, n)
+	}
+}
+
+// S9: the library's own read-ahead must not widen the window.
+func TestOnlyTheWindowIsRequested(t *testing.T) {
+	testkit.CheckLeaks(t)
+	h := openTest(t, film(t, 1*mib, 600*mib), nil)
+	h.selectFile(0, plenty)
+	resp, err := h.get(context.Background(), 200*mib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	h.eventually(5*time.Second, func() bool { return h.current().waiting.Load() && h.current().lastUpdate().Piece == 200 }, "no request")
+	u := h.current().lastUpdate()
+	wanted := 0
+	for i := range 588 { // The rest is the tail anchor.
+		if h.Session.t.PieceState(i).Priority != 0 {
+			if wanted++; !u.Window.Contains(i) {
+				t.Errorf("piece %d is requested outside %v", i, u.Window)
+			}
+		}
+	}
+	if wanted == 0 {
+		t.Error("nothing is requested")
+	}
+}
+
+// S6: opening a torrent must not hash the empty ring.
+func TestOpeningChecksNothing(t *testing.T) {
+	testkit.CheckLeaks(t)
+	h := openTest(t, testkit.NewContent(t, "Film.mkv", 16*mib, 1, testkit.File{Size: 80 << 30}), nil)
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		for _, r := range h.Session.t.PieceStateRuns() {
+			if r.Checking || r.QueuedForHash || r.Hashing {
+				t.Fatalf("%d pieces are being checked", r.Length)
+			}
+		}
+	}
+	if st := h.Session.t.Stats(); st.PiecesHashedBad.Int64() != 0 {
+		t.Errorf("%d pieces were hashed", st.PiecesHashedBad.Int64())
 	}
 }
 

@@ -1,0 +1,14 @@
+# Build output
+/android-app/**/build/
+/android-app/.gradle/
+/android-app/.kotlin/
+
+# Local settings and secrets
+local.properties
+*.jks
+*.keystore
+
+# Editors
+.idea/
+*.iml
+.DS_Store

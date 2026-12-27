@@ -206,7 +206,7 @@ These come from reading `anacrolix/torrent` v1.66.2 and testing a prototype agai
 | S3 | After eviction, the scheduler calls `Piece.UpdateCompletion()` | The library believes it still has the piece. It recovers only after failed reads |
 | S4 | `MarkComplete` returns an error if the slot has gone | The piece would be recorded as complete with no data behind it |
 | S5 | `Completion()` always answers `Ok: true` from the slot table | Unknown completion triggers hash checks of empty storage |
-| S6 | Torrents are added with `DisableInitialPieceCheck` | 5,000 pointless hash checks at start on an 80 GB torrent |
+| S6 | Torrents are added with `DisableInitialPieceCheck` | 5,000 pointless hash checks at start on an 80 GB torrent. S5 alone also prevents them, so this is a second safeguard |
 | S7 | `Capacity` reports `N - T` slots, read from an atomic | It is called under the client lock. Pieces wanted at any priority consume it, even when complete **[verified]**, while trailing slots have priority none and are not counted |
 | S8 | The number of pieces above priority none never exceeds `Capacity` | Requesting stops part-way through the priority order |
 | S9 | Each HTTP request uses its own `Reader`, with read-ahead of one byte | `Reader` is not safe for concurrent use, and a second read-ahead policy would fight the scheduler |
@@ -262,7 +262,7 @@ At equal priority the library prefers partially downloaded pieces, then rarer pi
 | Far | `Normal` | The rest |
 | Everything else | `None` | |
 
-Bands move forward as pieces complete, so ordering is strict where it matters and allows parallelism further out.
+Bands move forward as pieces complete, so ordering is strict where it matters and allows parallelism further out. Requests already queued at a peer cannot be reordered, so a piece can finish later than its successors by about one peer queue, or roughly a second of data.
 
 **Head and tail prefetch.** The requested "first 2 to 5% and last 2%" works for small files. For 80 GB it would mean 1.6 to 4 GB of head and 1.6 GB of tail, several times the whole ring. The rule becomes:
 
@@ -273,11 +273,11 @@ tail = clamp(2% of S, 1 piece, A pieces)      # pinned until first frame
 
 If the player asks for metadata outside those ranges, its own Range request moves the window there. Prefetch is an optimisation and never a correctness requirement. For large MP4 files whose `moov` spans several pieces, that jump streams `moov` sequentially through the ring.
 
-**Slow peers.** Each second the scheduler checks the blocking piece. If it has not progressed for 3 seconds while other peers deliver, the slowest connections holding its requests are closed (`PeerConn.Close`), which returns the requests to faster peers. At most two are closed per interval and never below 10 connections. `StealRequestGrace` starts at 1 second so requests do not bounce between peers. The library has no classic endgame mode that we rely on.
+**Slow peers.** Each second the scheduler checks the blocking piece. A connection is closed (`PeerConn.Close`) if it has owed blocks of that piece for 3 seconds and in that time delivered nothing, or less than a quarter of what the best connection did. Its requests then go to the other peers. The engine learns who owes what from the library's request callbacks. At most two are closed per interval, and a connection that is known to work is always kept. `StealRequestGrace` starts at 1 second so requests do not bounce between peers. The library has no classic endgame mode that we rely on.
 
-**Peer limits.** Wi-Fi or Ethernet: 100 connections, up to 120 when speed is below bitrate. Metered or cellular: 45. On memory pressure: 25.
+**Peer limits.** Wi-Fi or Ethernet: 100 connections, up to 120 while the player is stalled. Metered or cellular: 45. On memory pressure: 25.
 
-**Bootstrap.** DHT, PEX, trackers and LSD start together. Trackers come from the magnet, then the cache, then a bundled list of at most 20 entries that the user can edit. Private torrents use only their own trackers, with DHT, PEX and LSD off.
+**Bootstrap.** DHT, PEX, trackers and LSD start together. Trackers come from the magnet, then the cache, then a bundled list of at most 20 entries that the user can edit. Private torrents use only their own trackers, with DHT, PEX and LSD off. Web seeds and the `xs` and `as` sources of a magnet are not used.
 
 ## 7. Seeking and cancellation
 
@@ -316,8 +316,9 @@ stateDiagram-v2
     PREBUFFERING --> STREAMING: playhead and next piece ready
     STREAMING --> SEEKING: new range outside ring
     SEEKING --> STREAMING: target piece ready
-    SEEKING --> SEEKING: another seek
-    PREBUFFERING --> SEEKING: jump to tail or resume point
+    PREBUFFERING --> SELECTING_FILE: another file
+    STREAMING --> SELECTING_FILE: another file
+    SEEKING --> SELECTING_FILE: another file
     RESOLVING_META --> STOPPING: cancel, timeout, error
     SELECTING_FILE --> STOPPING: cancel, error
     PREBUFFERING --> STOPPING: stop, error
@@ -327,7 +328,7 @@ stateDiagram-v2
     CLEANED_UP --> IDLE
 ```
 
-`PREBUFFERING` ends when the playhead piece **and the next one** are verified, or the playhead piece alone when pieces are 32 MiB or larger. The app keeps `playWhenReady` off behind the buffering overlay until then, so playback does not show one frame and stall. `SEEKING` ends when the target piece is verified.
+`PREBUFFERING` ends when the playhead piece **and the next one** are verified, or the playhead piece alone when pieces are 32 MiB or larger. The app keeps `playWhenReady` off behind the buffering overlay until then, so playback does not show one frame and stall. `SEEKING` ends when the target piece is verified. Jumps to the tail or to a resume point during the start stay in `PREBUFFERING`, and another seek stays in `SEEKING`. While the player reads the tail during the start, the first pieces stay in the ring.
 
 Pausing is a player state, not an engine state. A swarm stall keeps the state `STREAMING` with `stalled: true` in telemetry. `STOPPING` accepts no input except a repeated stop, which has no effect.
 
@@ -399,14 +400,14 @@ The loopback server is unaffected, so the player keeps its connection and only w
 
 **Shared boundary pieces.** In v1 torrents a piece may contain the end of one file and the start of the next. The ring stores pieces, and HTTP serves only the selected file's bytes from them.
 
-**External subtitles.** Matching `.srt`, `.ass`, `.ssa` and `.vtt` files up to 4 MiB are fetched **after streaming begins**, or on request, one piece at a time through the lent anchor slot. They never delay the first frame. Once complete they are held in memory outside the ring (16 MiB in total). Archive files (`.rar`, `.zip`) are not supported.
+**External subtitles.** Matching `.srt`, `.ass`, `.ssa` and `.vtt` files up to 4 MiB are fetched **after streaming begins**, a requested one first, one piece at a time through the lent anchor slot. They never delay the first frame. Once complete they are held in memory outside the ring (16 MiB in total). Archive files (`.rar`, `.zip`) are not supported.
 
 ## 10. Failure handling
 
 | Failure | User sees | Engine does |
 |---|---|---|
 | No peers | "No one is sharing this right now" with retry | Keeps announcing until stopped |
-| Slower than bitrate | "Connection is slower than this video needs" with both rates | Raises peer limit within its cap |
+| Slower than bitrate | "Connection is slower than this video needs" with both rates | Raises the peer limit while the player is stalled |
 | Piece fails its hash | Nothing | Refetches; the library deals with the peer |
 | Unsupported video codec | Codec name and explanation | Stops |
 | Unsupported audio track | Switches to another track, or plays muted with a notice | Continues |

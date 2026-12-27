@@ -145,8 +145,8 @@ func (s *Session) SelectFile(index int, mem ringstore.Memory, freeDisk int64) (*
 	s.stream = st
 	s.mu.Unlock()
 	st.applyPressure(pressure)
-	st.wg.Go(func() { st.sched.Run(st.ctx) })
-	st.wg.Go(st.subs.run)
+	s.spawn(&st.wg, func() { st.sched.Run(st.ctx) })
+	s.spawn(&st.wg, st.subs.run)
 
 	return &StreamInfo{
 		URL: st.srv.URL(index), AuthToken: st.srv.Token(),

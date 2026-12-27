@@ -4,7 +4,7 @@ Status: approved on 27 December 2026. Phase 2 is delivered in two batches: M0 to
 
 ## 1. Repository layout
 
-The directories exist now, held by `.gitkeep` files. The files shown are planned for the milestone in brackets and have not been created.
+The milestone that creates each part is in brackets. M0 to M4 exist; the rest is planned.
 
 ```text
 /
@@ -37,7 +37,9 @@ The directories exist now, held by `.gitkeep` files. The files shown are planned
 ├── scripts/
 │   ├── build-engine.sh                 gomobile bind with pinned flags [M0]
 │   ├── check-16kb.sh                   ELF and ZIP alignment of every .so [M0]
-│   └── check-media3-abi.sh             Decision D1 link check [M0]
+│   ├── test-check-16kb.sh              Proves that check-16kb.sh catches bad libraries [M0]
+│   ├── smoke-emulator.sh               Starts the APK on a 16 KB emulator [M0]
+│   └── check-media3-abi.sh             Decision D1 link check, with media3_abi.py [M0]
 └── .github/workflows/
     ├── ci.yml                          Every pull request [M0]
     └── release.yml                     Signed build on a version tag [P3.5]

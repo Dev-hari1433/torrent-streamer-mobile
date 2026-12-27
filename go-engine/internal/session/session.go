@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/anacrolix/torrent"
-	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 	"golang.org/x/time/rate"
 
@@ -93,26 +91,11 @@ func OpenMagnet(cfg Config, net Network, uri string) (*Session, error) {
 
 // OpenTorrent starts a session from the contents of a .torrent file.
 func OpenTorrent(cfg Config, net Network, file []byte) (*Session, error) {
-	if len(file) > maxTorrentBytes {
-		return nil, Errorf(MetaTooLarge, "torrent file of %d bytes", len(file))
-	}
-	var mi metainfo.MetaInfo
-	d := bencode.NewDecoder(bytes.NewReader(file))
-	if err := d.Decode(&mi); err != nil {
-		return nil, Errorf(BadInput, "torrent file: %v", err)
-	}
-	if len(mi.InfoBytes) > maxInfoBytes {
-		return nil, Errorf(MetaTooLarge, "info of %d bytes", len(mi.InfoBytes))
-	}
-	info, err := mi.UnmarshalInfo()
+	spec, info, err := parseTorrent(file)
 	if err != nil {
-		return nil, Errorf(BadInput, "torrent info: %v", err)
+		return nil, err
 	}
-	spec, err := torrent.TorrentSpecFromMetaInfoErr(&mi)
-	if err != nil {
-		return nil, Errorf(BadInput, "torrent info: %v", err)
-	}
-	return start(cfg, net, spec, isPrivate(&info))
+	return start(cfg, net, spec, isPrivate(info))
 }
 
 func isPrivate(info *metainfo.Info) bool { return info.Private != nil && *info.Private }
@@ -137,7 +120,7 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	cc.NoDefaultPortForwarding = true // Needs an interface list, which Android withholds.
 	cc.NoDHT = !cfg.DHT || private
 	cc.DisablePEX = !cfg.PEX || private
-	if cfg.LSD && !private {
+	if cfg.LSD && !private && net.InterfaceName != "" {
 		cc.LocalServiceDiscovery = &torrent.LocalServiceDiscoveryConfig{Ifi: net.InterfaceName}
 	}
 	cc.DisableWebseeds = true
@@ -175,9 +158,22 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.applyNetwork()
 	s.state.to(ResolvingMeta, "OPENED")
-	s.wg.Go(s.resolve)
-	s.wg.Go(s.monitor)
+	s.spawn(&s.wg, s.resolve)
+	s.spawn(&s.wg, s.monitor)
 	return s, nil
+}
+
+// spawn runs f in a goroutine whose panic ends the session instead of the process.
+func (s *Session) spawn(wg *sync.WaitGroup, f func()) {
+	wg.Go(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.cfg.Logger.Error("panic", "value", r, "stack", string(debug.Stack()))
+				s.fail(Internal)
+			}
+		}()
+		f()
+	})
 }
 
 // State returns the current state.
@@ -221,6 +217,10 @@ func (s *Session) onInfo() {
 	private := isPrivate(info)
 	if private {
 		s.t.ModifyTrackers(s.own)
+	}
+	if err := checkInfo(info); err != nil {
+		s.fail(BadInput)
+		return
 	}
 	files := listFiles(info)
 	if len(files) != len(s.t.Files()) {

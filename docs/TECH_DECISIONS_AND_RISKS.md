@@ -56,7 +56,7 @@ Phase 1 extracted all 97 references the Jellyfin classes make to Media3 or to th
 | 1.10.2 | 0 |
 | 1.11.2 | 0 |
 
-**Decision: 1.9.5.** It has the same minor version Jellyfin compiled against, plus bug fixes. Gradle raises Jellyfin's 1.9.0 dependency to 1.9.5. The table shows that 1.11.2 also links, but linking does not prove identical renderer behaviour. Move up when Jellyfin publishes a matching build.
+**Decision: 1.9.5.** It has the same minor version Jellyfin compiled against, plus bug fixes. Gradle raises Jellyfin's 1.9.0 dependency to 1.9.5. The table shows that 1.11.2 also links, but linking does not prove identical renderer behaviour. Move up when Jellyfin publishes a matching build. `scripts/check-media3-abi.sh` repeats the check in CI. It also counts class references, so its total is 155.
 
 ### D2. GPL consequence of the Jellyfin decoder: option A approved
 
