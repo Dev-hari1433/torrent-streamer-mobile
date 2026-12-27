@@ -108,6 +108,10 @@ services() { sh "dumpsys activity services $app" | grep ServiceRecord || true; }
 leftovers() { sh "ls -A $data/cache/torrent_stream 2>/dev/null"; }
 
 start_film
+# Android itself sends this after a notification goes away.
+sh 'cmd media_session dispatch stop'
+sleep 2
+playing || { echo 'error: another app could stop the player' >&2; exit 1; }
 [ -n "$(sockets)" ] || { echo 'error: the socket check sees nothing while streaming' >&2; exit 1; }
 [ -n "$(services)" ] || { echo 'error: the service check sees nothing while streaming' >&2; exit 1; }
 task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')

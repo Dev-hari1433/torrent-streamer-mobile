@@ -115,11 +115,19 @@ class PlaybackService : MediaSessionService() {
         if (multicast.isHeld) multicast.release()
     }
 
-    /** Other apps could otherwise read the title. The system, headsets and watches may. */
+    /**
+     * Other apps could otherwise read the title. The system, headsets and watches may, but
+     * not stop the player. Android 16 does that a moment after a notification goes away,
+     * and would hit the next stream if the user has already opened one.
+     */
     private object OnlySystemControllers : MediaSession.Callback {
+        private val commands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+            .remove(Player.COMMAND_STOP).build()
+
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo) =
             if (controller.isTrusted || session.isMediaNotificationController(controller)) {
-                super.onConnect(session, controller)
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailablePlayerCommands(commands).build()
             } else {
                 MediaSession.ConnectionResult.reject()
             }

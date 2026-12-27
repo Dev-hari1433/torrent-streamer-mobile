@@ -10,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
@@ -98,8 +99,7 @@ class StreamingTest {
         menu("Speed", By.text("1×"))
         menu("Picture size", By.text("Fill and crop"))
 
-        controls()
-        tap(By.desc("Live statistics"))
+        press("Live statistics")
         find(By.text("Video needs"))
         find(By.text("RAM"))
         shot("stats")
@@ -119,11 +119,10 @@ class StreamingTest {
         view(null)
         assertTrue("background play restarted the film", position() >= before + 5_000)
 
-        controls()
-        tap(By.desc("Pause"))
+        press("Pause")
         device.wait(Until.hasObject(By.desc("Play")), 5_000)
         assertTrue("still playing after pause", !isPlaying())
-        tap(By.desc("Stop"))
+        press("Stop")
         find(By.res("paste"))
     }
 
@@ -189,37 +188,49 @@ class StreamingTest {
     }
 
     private fun chooseFile(name: String) {
-        controls()
-        tap(By.desc("Other files"))
+        press("Other files")
         tap(By.text(name))
     }
 
+    private fun press(button: String) {
+        onControls { device.findObject(By.desc(button))?.click() }
+    }
+
     private fun menu(name: String, choice: BySelector) {
-        controls()
-        tap(By.descStartsWith(name))
+        onControls { device.findObject(By.descStartsWith(name))?.click() }
         tap(choice)
     }
 
-    /** Shows the controls, which hide after four seconds. */
-    private fun controls() {
-        if (device.hasObject(By.res("seek"))) return
-        // Hiding takes a moment, and a tap in that time would only hide them.
-        Thread.sleep(500)
-        if (!device.hasObject(By.res("seek"))) device.click(device.displayWidth / 5, device.displayHeight / 3)
-        find(By.res("seek"))
+    /**
+     * Shows the controls and uses them. They hide after four seconds, which can happen at any
+     * point, so it tries again until [use] gives a result.
+     */
+    private fun <T : Any> onControls(use: () -> T?): T {
+        repeat(10) {
+            if (!device.hasObject(By.res("seek"))) {
+                device.click(device.displayWidth / 5, device.displayHeight / 3)
+                device.wait(Until.hasObject(By.res("seek")), 2_000)
+            }
+            try {
+                use()?.let { return it }
+            } catch (_: StaleObjectException) {
+                // They have just gone.
+            }
+        }
+        shot("no-controls")
+        throw AssertionError("the controls cannot be used")
     }
 
     private fun seek(fraction: Double) {
-        controls()
-        val bar = find(By.res("seek")).visibleBounds
+        val bar = onControls { device.findObject(By.res("seek"))?.visibleBounds }
         val from = bar.left + bar.width() / 2
         val to = bar.left + (bar.width() * fraction).toInt()
         device.swipe(arrayOf(android.graphics.Point(from, bar.centerY()), android.graphics.Point(to, bar.centerY())), 20)
     }
 
     private fun position(): Long {
-        controls()
-        val parts = find(By.res("position")).text.split(':').map(String::toLong)
+        val text = onControls { device.findObject(By.res("position"))?.text }
+        val parts = text.split(':').map(String::toLong)
         return parts.fold(0L) { sum, n -> sum * 60 + n } * 1000
     }
 
