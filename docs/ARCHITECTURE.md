@@ -364,14 +364,14 @@ The order matters because unmapping memory another goroutine is reading would cr
 
 ### 8.3 Memory pressure
 
-`onTrimMemory()` alone is not enough. Since Android 14, apps no longer receive several running-app levels, and `TRIM_MEMORY_RUNNING_CRITICAL` is now documented as the process reaching its own system-imposed limit. The controller therefore also polls `getMemoryInfo()` every 5 seconds while streaming.
+`onTrimMemory()` alone is not enough. On Android 14 to 17 (API 34 to 37) apps receive none of the `RUNNING_*` levels, so a playing app gets no warning of low memory. From API 38, `RUNNING_LOW` and `RUNNING_CRITICAL` return with a new meaning: pressure against the app's own limit. The controller therefore also polls `getMemoryInfo()` every 5 seconds while streaming.
 
 | Signal | Action |
 |---|---|
 | `UI_HIDDEN` | None while playing |
 | `BACKGROUND`, or `availMem` below 1.5 times the system threshold | Level 1: 45 peers, trailing window to one piece |
-| `RUNNING_LOW` (Android 13 and older), or `availMem` below 1.2 times the threshold | Level 2: 25 peers, trailing window to zero, return Go memory |
-| `RUNNING_CRITICAL`, or `lowMemory == true` | Level 3: also shrink the ring to five slots and release the pages |
+| `RUNNING_LOW` where delivered, or `availMem` below 1.2 times the threshold | Level 2: 25 peers, trailing window to zero, return Go memory |
+| `RUNNING_CRITICAL` where delivered, or `lowMemory == true` | Level 3: also shrink the ring to five slots and release the pages |
 | Level 3 persists for 15 s in RAM mode | Reopen the stream at the same position in DISK mode, costing one rebuffer |
 
 Levels relax one step after 60 quiet seconds.

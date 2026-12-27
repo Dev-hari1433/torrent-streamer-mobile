@@ -107,7 +107,7 @@ File size does not drive memory use here; the ring does. The danger is ring, cod
 | Learn from exits | At start, read `ApplicationExitInfo`. `REASON_LOW_MEMORY`, `REASON_MEMORY_LIMITER`, or `REASON_OTHER` with a description containing `MemoryLimiter` forces DISK for the next stream |
 | Ring outside the Go heap | No garbage-collector over-allocation |
 | Small ExoPlayer buffer | 32 MiB instead of 125 MiB |
-| Pressure levels 1 to 3 | ARCHITECTURE section 8.3, using polling because `onTrimMemory` levels are no longer all delivered |
+| Pressure levels 1 to 3 | ARCHITECTURE section 8.3, using polling because Android 14 to 17 do not deliver the running-app `onTrimMemory` levels |
 | Foreground media service | Lowers kill priority while playing |
 
 *Residual:* a kill is still possible with heavy apps in the background. The user returns to the start screen and nothing is left on disk.

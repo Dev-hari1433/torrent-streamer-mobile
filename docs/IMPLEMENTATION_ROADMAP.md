@@ -224,7 +224,7 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 - [ ] **Prefetch is bounded.** 2 to 5% plus 2% of an 80 GB file is 3.2 to 5.6 GB and cannot fit the ring. Prefetch becomes the first window plus the tail piece (ARCHITECTURE 6).
 - [ ] **Trailing 10 to 15% means of the ring**, not of the file (ARCHITECTURE 5.2).
 - [ ] **Large-piece torrents do not start instantly.** At least one whole 16 to 32 MiB piece must arrive first (ARCHITECTURE 5.1).
-- [ ] **Memory polling is added**, because newer Android versions no longer deliver every `onTrimMemory` level (ARCHITECTURE 8.3).
+- [ ] **Memory polling is added**, because Android 14 to 17 send a playing app no low-memory `onTrimMemory` levels (ARCHITECTURE 8.3).
 - [ ] **Activity `onDestroy()` does not stop the stream**, as rotation triggers it. The service's does (ARCHITECTURE 8.2).
 - [ ] **Stream requests need a token header**, since other apps can reach loopback ports (CONTRACTS 2.2).
 - [ ] **WebTorrent peers are left out**, which also fixes a build failure (D3).
