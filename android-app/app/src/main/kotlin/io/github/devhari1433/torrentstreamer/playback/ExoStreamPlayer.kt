@@ -173,7 +173,8 @@ private fun videoFailure(format: Format) =
 @OptIn(UnstableApi::class)
 internal fun codecName(format: Format): String = when (format.sampleMimeType) {
     MimeTypes.VIDEO_H264 -> "H.264"
-    MimeTypes.VIDEO_H265 -> "HEVC (H.265)"
+    // Main 10, as in "hvc1.2.4.L153.B0".
+    MimeTypes.VIDEO_H265 -> if (format.codecs?.split('.')?.getOrNull(1) == "2") "10-bit HEVC (H.265)" else "HEVC (H.265)"
     MimeTypes.VIDEO_AV1 -> "AV1"
     MimeTypes.VIDEO_VP9 -> "VP9"
     MimeTypes.VIDEO_VC1 -> "VC-1"

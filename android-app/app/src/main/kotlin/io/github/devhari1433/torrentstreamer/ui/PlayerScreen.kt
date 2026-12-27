@@ -87,6 +87,7 @@ import io.github.devhari1433.torrentstreamer.playback.nextEpisode
 import kotlinx.coroutines.delay
 
 private const val HIDE_AFTER_MS = 4_000L
+private const val SHOW_BUFFERING_AFTER_MS = 500L
 
 @OptIn(UnstableApi::class)
 private enum class Aspect(@param:StringRes val label: Int, val mode: Int) {
@@ -101,7 +102,7 @@ private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 fun PlayerScreen(service: PlaybackService.LocalBinder, state: StreamState, stage: Stage.Playing) {
     val controller = service.controller
     val player = service.player
-    val ui = rememberPlayerUi(player)
+    val ui = rememberPlayerUi(player).let { it.copy(buffering = lasting(it.buffering)) }
     val telemetry by controller.telemetry.collectAsStateWithLifecycle()
     var aspect by rememberSaveable { mutableStateOf(Aspect.FIT) }
     var controls by rememberSaveable { mutableStateOf(true) }
@@ -146,6 +147,17 @@ fun PlayerScreen(service: PlaybackService.LocalBinder, state: StreamState, stage
         }
     }
     if (stats) StatsSheet(telemetry) { stats = false }
+}
+
+/** [value], but true only once it has lasted. Short waits would make the overlay flash. */
+@Composable
+private fun lasting(value: Boolean): Boolean {
+    var lasted by remember { mutableStateOf(false) }
+    LaunchedEffect(value) {
+        if (value) delay(SHOW_BUFFERING_AFTER_MS)
+        lasted = value
+    }
+    return value && lasted
 }
 
 /** Hides the system bars, and turns the screen for wide video. */

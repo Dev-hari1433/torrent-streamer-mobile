@@ -27,7 +27,7 @@ finish() {
     echo "--- end of the emulator log" >&2
     tail -20 "$work/emulator.log" >&2 || true
     echo "--- the app's log" >&2
-    grep -E "AndroidRuntime|DEBUG  |linker|ExoPlayer|GoLog|torrentstreamer" "$out/logcat.txt" | tail -80 >&2 || true
+    grep -E "AndroidRuntime|DEBUG  |linker|ExoPlayer|TestRunner" "$out/logcat.txt" | grep -v s_gl | tail -80 >&2 || true
   fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   rm -rf "$work"
@@ -85,6 +85,8 @@ for scale in window_animation_scale transition_animation_scale animator_duration
   sh "settings put global $scale 0"
 done
 sh 'wm dismiss-keyguard'
+# The system's own message about full screen would cover the first video.
+sh 'settings put secure immersive_mode_confirmations confirmed'
 "$adb" logcat -c
 
 echo '--- screens and playback'

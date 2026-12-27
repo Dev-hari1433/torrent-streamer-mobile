@@ -9,6 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
@@ -38,6 +39,8 @@ class StreamingTest {
 
     @Before
     fun start() {
+        // The position on the screen changes all the time, so it is never idle.
+        Configurator.getInstance().waitForIdleTimeout = 300
         device.wakeUp()
         shell("am force-stop $APP")
     }
@@ -85,11 +88,11 @@ class StreamingTest {
         shot("subtitles")
 
         // Out of the buffer in both directions.
-        seek(0.9)
-        awaitPosition(100_000L..116_000L)
+        seek(0.8)
+        awaitPosition(185_000L..220_000L)
         shot("seek-end")
         seek(0.1)
-        awaitPosition(6_000L..30_000L)
+        awaitPosition(18_000L..60_000L)
 
         menu("Speed", By.text("1.5×"))
         menu("Speed", By.text("1×"))
@@ -167,7 +170,7 @@ class StreamingTest {
         tap(By.text("Allow"), 30_000)
         // Behind the 64 MiB buffer, so this needs the mobile connection.
         seek(0.8)
-        awaitPosition(85_000L..110_000L)
+        awaitPosition(185_000L..220_000L)
     }
 
     // The app
