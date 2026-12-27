@@ -77,7 +77,9 @@ Jellyfin publishes its decoder under **GPL-3.0**. This repository is MIT. MIT so
 - **`nowebtorrent` (chosen).** Removes the WebRTC stack. Cost: browser-based WebTorrent peers are unreachable; TCP and uTP peers are unaffected.
 - `-ldflags=-checklinkname=0`. Keeps WebRTC but turns off a linker safety check.
 
-`nosqlite` and `noboltdb` remove piece-completion databases, which would write to disk and are meaningless for a ring. The resulting engine is 13.4 MB for `arm64-v8a` and 14.5 MB for `x86_64`, uncompressed.
+The uTP library contains C++, which made `libgojni.so` need `libc++_shared.so`. gomobile does not package that file, and the app crashed at start on the emulator. The engine therefore links libc++ statically, and `build-engine.sh` rejects any library that Android does not provide.
+
+`nosqlite` and `noboltdb` remove piece-completion databases, which would write to disk and are meaningless for a ring. The resulting engine was 13.4 MB for `arm64-v8a` and 14.5 MB for `x86_64`, uncompressed, in Phase 1; static libc++ and the full engine add under 1 MB.
 
 ### D4. Whole-piece ring outside the Go heap
 

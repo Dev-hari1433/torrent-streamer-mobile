@@ -56,7 +56,7 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 gomobile bind \
   -target=android/arm64,android/amd64 -androidapi 26 \
   -tags=nosqlite,noboltdb,nowebtorrent \
-  -trimpath -ldflags="-s -w" \
+  -trimpath -ldflags="-s -w -extldflags=-static-libstdc++" \
   -o ../android-app/engine/build/torrentengine.aar ./torrentengine
 ```
 

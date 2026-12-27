@@ -37,6 +37,8 @@ fun checkEngine(cacheDir: File): String = try {
     "PASS ${Torrentengine.buildInfo()} FFmpeg ${FfmpegLibrary.getVersion()}"
 } catch (e: Exception) {
     "FAIL $e"
+} catch (e: LinkageError) {
+    "FAIL $e"
 }
 
 private const val STOP_TIMEOUT_MS = 3000
