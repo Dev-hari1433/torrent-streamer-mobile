@@ -58,13 +58,13 @@ Phase 1 extracted all 97 references the Jellyfin classes make to Media3 or to th
 
 **Decision: 1.9.5.** It has the same minor version Jellyfin compiled against, plus bug fixes. Gradle raises Jellyfin's 1.9.0 dependency to 1.9.5. The table shows that 1.11.2 also links, but linking does not prove identical renderer behaviour. Move up when Jellyfin publishes a matching build.
 
-### D2. GPL consequence of the Jellyfin decoder: needs approval
+### D2. GPL consequence of the Jellyfin decoder: option A approved
 
 Jellyfin publishes its decoder under **GPL-3.0**. This repository is MIT. MIT source may be combined with GPL code, but an APK containing both has to be distributed under GPL-3.0 terms, including offering the complete corresponding source.
 
 | Option | Effect |
 |---|---|
-| **A. Keep Jellyfin; distribute the APK under GPL-3.0 (recommended)** | No extra work. Repository source can stay MIT. The app cannot be distributed as closed source |
+| **A. Keep Jellyfin; distribute the APK under GPL-3.0 (approved 27 December 2026)** | No extra work. Repository source can stay MIT. The app cannot be distributed as closed source |
 | B. Build Media3's own FFmpeg extension with an LGPL configuration | Avoids GPL. Adds an FFmpeg cross-compile to CI and its upkeep, about one extra milestone |
 | C. Drop software audio decoding | TrueHD and DTS tracks are silent on most phones |
 

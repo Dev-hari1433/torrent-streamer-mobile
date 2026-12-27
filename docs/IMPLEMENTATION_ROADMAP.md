@@ -203,7 +203,7 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 
 - `release.yml` builds a signed APK from a version tag, using a key held in GitHub Secrets.
 - The build fails if Upstash values are present in a public release.
-- Licence notices, and the GPL source offer if option A of D2 is chosen, ship with the app.
+- Licence notices and the GPL-3.0 text and source offer (D2, option A) ship with the app.
 - Staged release: internal, then a small beta, then public. Each APK has a published SHA-256.
 
 ## 4. Definition of done for each milestone
@@ -215,9 +215,9 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 
 ## 5. Architecture review checklist
 
-**Needs your decision**
+**Decided**
 
-- [ ] **Licence.** Jellyfin's decoder is GPL-3.0, so a distributed APK must follow GPL-3.0. Recommended: accept this (D2, option A).
+- [x] **Licence.** Keep Jellyfin's GPL-3.0 decoder and distribute the APK under GPL-3.0 (D2, option A).
 
 **Changes from the brief to approve**
 
