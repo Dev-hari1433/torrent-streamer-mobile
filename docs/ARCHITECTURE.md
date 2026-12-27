@@ -1,0 +1,421 @@
+# Architecture
+
+Status: Phase 1 specification, awaiting approval. No feature code exists yet.
+Companion documents: [CONTRACTS.md](CONTRACTS.md), [TECH_DECISIONS_AND_RISKS.md](TECH_DECISIONS_AND_RISKS.md), [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md).
+
+Statements marked **[verified]** were checked in Phase 1 against the pinned library source or with a throwaway test. Performance numbers are targets unless marked that way.
+
+## 1. Goals and boundaries
+
+The app plays a video from a magnet link or `.torrent` file on an Android phone, with no backend and without keeping the file.
+
+| Requirement | How the design meets it |
+|---|---|
+| Zero backend | Peer discovery, download, verification and HTTP serving run in the app process |
+| 2 MB to 80 GB+ | A fixed-size ring of whole torrent pieces, sized from file size, piece size and free RAM |
+| No permanent storage | RAM ring by default; an unlinked, fixed-size cache file on low-RAM devices |
+| Fast start and seek | Priority bands around the playhead, bounded head and tail prefetch, immediate cancellation of superseded requests |
+| Android 8 to 16 | `minSdk 26`, `compileSdk 36`, `targetSdk 36`, `mediaPlayback` foreground service, 16 KB pages |
+
+Out of scope: content search or indexing, a download-to-keep mode, casting, playback in third-party players, 32-bit devices, and more than one active stream.
+
+## 2. System context
+
+```mermaid
+flowchart LR
+    User([User]) -->|magnet or .torrent| UI
+    subgraph APP["Single app process"]
+        UI["Compose UI + ViewModel"]
+        SVC["PlaybackService<br/>MediaSessionService"]
+        EXO["Media3 ExoPlayer<br/>+ FFmpeg audio"]
+        CTRL["EngineController (Kotlin)"]
+        subgraph GO["torrentengine.aar (Go)"]
+            FAC["gomobile facade"]
+            TOR["anacrolix/torrent client"]
+            SCH["Window scheduler"]
+            RING["Ring store<br/>RAM or DISK"]
+            HTTP["HTTP server<br/>127.0.0.1:ephemeral"]
+        end
+    end
+    UI <--> SVC
+    SVC --> EXO
+    SVC --> CTRL
+    CTRL <-->|calls and JSON events| FAC
+    FAC --> TOR
+    FAC --> SCH
+    EXO <-->|GET with Range, 206| HTTP
+    HTTP --> SCH
+    HTTP --> RING
+    SCH -->|piece priorities| TOR
+    TOR <-->|verified pieces| RING
+    TOR <-->|TCP, uTP, DHT, PEX, LSD, trackers| SWARM[(BitTorrent swarm)]
+    CTRL -.->|optional, metadata only| UP[(Upstash Redis)]
+```
+
+Everything runs in **one process**. The Go engine is owned by `PlaybackService`, not by an Activity, so rotation or closing the player screen does not affect it. A separate `:engine` process was rejected: it would need its own foreground service and add IPC, while Android would still account the memory to the app.
+
+## 3. Data flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as Compose UI
+    participant K as EngineController
+    participant U as Upstash (optional)
+    participant G as Go engine
+    participant R as Ring store
+    participant H as HTTP server
+    participant X as ExoPlayer
+    UI->>K: open(magnet)
+    par cache lookup, 800 ms budget
+        K->>U: GET meta:infohash
+    and swarm bootstrap starts at once
+        K->>G: OpenMagnet
+        G->>G: DHT + PEX + LSD + trackers
+    end
+    U-->>K: info bytes and trackers, or a miss
+    K->>G: SupplyMetadata (checked against infohash)
+    G-->>K: METADATA_READY with file list
+    K->>G: SelectFile(index, memory policy)
+    G->>R: allocate slots
+    G-->>K: stream URL and token
+    K->>X: setMediaItem, prepare, playWhenReady
+    X->>H: GET Range bytes=0-
+    H-->>X: 206 headers at once
+    H->>G: move window to byte 0
+    G->>R: verified pieces
+    R-->>H: bytes
+    H-->>X: body
+    Note over X,H: MKV Cues or a trailing MP4 moov cause a jump to the tail, then back
+    loop while playing
+        G->>R: evict pieces behind the trailing window
+        G-->>K: telemetry at 1 Hz
+    end
+```
+
+The cache lookup never delays the swarm. Whichever produces valid metadata first wins, and the info dictionary is accepted only if its hash equals the infohash.
+
+## 4. Component responsibilities
+
+| Component | Owns | Must not do |
+|---|---|---|
+| `EngineController` | The only caller of the Go API; state machine; memory and network policy | Run Go calls on the main thread |
+| `PlaybackService` | Player, `MediaSession`, engine lifetime, teardown | Outlive its stream |
+| Go facade | Input validation, session identity, event ordering, panic recovery | Expose Go types other than strings, bytes and numbers |
+| Window scheduler | **All** piece priorities; one goroutine | Hold the store mutex while calling the torrent client |
+| Ring store | Slots, chunk presence, eviction | Call back into the torrent client |
+| HTTP server | Range parsing, auth, supersede and cancel | Decide priorities itself |
+
+## 5. Ring-buffer storage backend (Go)
+
+### 5.1 The unit is a whole piece
+
+BitTorrent v1 can verify data only after a whole piece has arrived, so the smallest safe unit to store, evict and serve is a piece. The ring is an array of **slots**, each exactly one piece long, plus a map from piece index to slot. "Ring" describes the sliding window; slots are reused in any order.
+
+One consequence cannot be engineered away: with 32 MiB pieces, the first frame needs at least one full 32 MiB piece. At 10 MB/s that is about 3.4 seconds before any tail prefetch. Large remuxes will not start instantly. The UI shows prebuffer progress instead of a bare spinner.
+
+Serving unverified chunks (`Reader.SetResponsive`) is rejected, because a malicious peer could then feed arbitrary bytes to native media parsers.
+
+### 5.2 Sizing
+
+Inputs: file size `S`, piece length `P`, `availMem`, `lowMemory`, `isLowRamDevice()`, and the reason for the previous process exit.
+
+**Mode**
+
+```text
+RAM  if availMem >= 1.5 GiB
+     and not lowMemory and not isLowRamDevice()
+     and the previous exit was not LOW_MEMORY or a memory-limiter kill
+DISK otherwise
+```
+
+**Ring bytes in RAM mode**
+
+```text
+target = 64 MiB                             S <  1 GiB
+         64 -> 96 MiB, linear                1 GiB <= S <  4 GiB
+         96 -> 250 MiB, linear               4 GiB <= S < 20 GiB
+         250 -> 350 MiB, linear             20 GiB <= S <= 80 GiB
+         350 MiB                             S > 80 GiB
+ring   = max(target, 5 * P)     # five slots is the working minimum
+```
+
+If `5 * P` exceeds 350 MiB the engine returns `E_PIECE_TOO_LARGE`, so 64 MiB pieces are the largest supported. The 1.5 GiB threshold keeps the ring under a quarter of free memory. A file smaller than the ring gets `ceil(S / P) + 1` slots and is never evicted during playback, still without touching disk.
+
+**Ring bytes in DISK mode**: 200 MiB for `S < 20 GiB`, otherwise 250 MiB. This is a hard cap, so 64 MiB pieces (three slots) are refused on low-RAM devices.
+
+**Division of slots**, for `N = floor(ring / P)`:
+
+| Region | Slots | Purpose |
+|---|---|---|
+| Trailing `T` | `max(1, round(0.125 * N))` | Short rewinds. This is 10 to 15% **of the ring**, not of the file |
+| Anchor `A` | 1 while starting, then 0 | Holds the tail piece (Cues or `moov`) until first frame |
+| Spare `E` | 1 | Absorbs chunks still in flight when the window moves |
+| Forward `F` | `N - T - A - E` | Current piece plus read-ahead |
+
+| Example | Ring | N | T | F while playing |
+|---|---|---|---|---|
+| 2 MB clip, 32 KiB pieces | whole file | 63 | n/a | whole file |
+| 700 MB, 1 MiB pieces | 64 MiB | 64 | 8 | 55 |
+| 4 GiB, 4 MiB pieces | 96 MiB | 24 | 3 | 20 |
+| 20 GiB, 16 MiB pieces | 250 MiB | 15 | 2 | 12 |
+| 80 GiB, 16 MiB pieces | 350 MiB | 21 | 3 | 17 |
+| 80 GiB, 32 MiB pieces | 350 MiB | 10 | 1 | 8 |
+| Low-RAM phone, 32 MiB pieces | 250 MiB disk | 7 | 1 | 5 |
+
+For an 80 GB, two-hour film the average rate is about 11 MB/s (89 Mbit/s). The 32 MiB row therefore holds roughly 24 seconds ahead. If the swarm cannot sustain the film's bitrate, no buffer of this size prevents rebuffering. The UI compares the two rates and says so.
+
+### 5.3 Memory placement
+
+- **RAM mode** maps the ring with anonymous `mmap`, outside the Go heap. A 350 MiB Go allocation would count toward garbage-collector pacing and could let the heap grow to about twice its live size.
+- **DISK mode** creates one file in `cacheDir/torrent_stream`, reserves its full size, then **unlinks it immediately** and works through the open descriptor. The kernel frees the space when the process dies for any reason, so even a crash leaves no video data. The directory wipe remains as a second line of defence.
+- The Go heap gets `debug.SetMemoryLimit(160 MiB)` and `GOGC=50`. This limit does not cover the mapped ring.
+- ExoPlayer's default video buffer target is 125 MiB on the Java heap **[verified: `DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE = 131072000`]**. The Go ring is the real buffer, so ExoPlayer is configured with a 32 MiB target.
+
+| Budget, 80 GB stream | Upper bound |
+|---|---|
+| Ring | 350 MiB |
+| Go heap, 120 peers | 160 MiB |
+| ExoPlayer sample buffer | 32 MiB |
+| Java heap and UI | 80 MiB |
+| Native FFmpeg and other | 40 MiB |
+| **Total, excluding codec memory** | **about 660 MiB** |
+
+### 5.4 Slot lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> FREE
+    FREE --> FILLING: first wanted chunk
+    FILLING --> VERIFIED: hash passes, MarkComplete
+    FILLING --> FREE: hash fails, or window moved away
+    VERIFIED --> EVICTING: outside trailing and forward windows
+    EVICTING --> FREE: reader count reaches 0
+```
+
+Each slot holds its piece index, a state, a **chunk-presence bitmap** (one bit per 16 KiB), and a reader count. Reads increase the count under the mutex, copy outside it, then decrease it. A slot with readers is never reused or unmapped.
+
+### 5.5 Rules that prevent corrupt hashes and stalls
+
+These come from reading `anacrolix/torrent` v1.66.2 and testing a prototype against a real loopback swarm.
+
+| # | Rule | What happens otherwise |
+|---|---|---|
+| S1 | Reading any chunk not marked present returns `errEvicted`, never zero-filled bytes | The piece fails its hash with no I/O error, so the library treats the peer as malicious. **[verified]** The prototype without the bitmap lost its only peer and stalled; with it, all seeks passed |
+| S2 | `WriteAt` for an unwanted piece discards the chunk and returns success | **[verified]** A write error makes the library disable downloading for the whole torrent |
+| S3 | After eviction, the scheduler calls `Piece.UpdateCompletion()` | The library believes it still has the piece. It recovers only after failed reads |
+| S4 | `MarkComplete` returns an error if the slot has gone | The piece would be recorded as complete with no data behind it |
+| S5 | `Completion()` always answers `Ok: true` from the slot table | Unknown completion triggers hash checks of empty storage |
+| S6 | Torrents are added with `DisableInitialPieceCheck` | 5,000 pointless hash checks at start on an 80 GB torrent |
+| S7 | `Capacity` reports `N - T` slots, read from an atomic | It is called under the client lock. Pieces wanted at any priority consume it, even when complete **[verified]**, while trailing slots have priority none and are not counted |
+| S8 | The number of pieces above priority none never exceeds `Capacity` | Requesting stops part-way through the priority order |
+| S9 | Each HTTP request uses its own `Reader`, with read-ahead of one byte | `Reader` is not safe for concurrent use, and a second read-ahead policy would fight the scheduler |
+
+### 5.6 Locking and deadlock avoidance
+
+Lock order is **torrent client lock, then store mutex**. The library calls the store, and may hold its own lock while doing so. Therefore:
+
+1. The store mutex is a leaf lock. No code holding it calls the library, logs through a callback, or blocks on a channel.
+2. Evicted piece indexes go into a small set guarded by the store mutex, and a non-blocking signal wakes the scheduler. A bounded channel would be able to block or drop an entry.
+3. The scheduler is the only goroutine that calls `SetPriority` and `UpdateCompletion`.
+4. HTTP handlers send the scheduler a "latest position" value that overwrites the previous one, so fast scrubbing cannot build a queue.
+5. Telemetry is a copied snapshot. Kotlin callbacks run on a dedicated goroutine with no locks held.
+
+### 5.7 Eviction
+
+When the playhead enters piece `c`, the scheduler:
+
+1. Computes `keep = [c - T, c + F)` plus the anchor.
+2. Sets priority none for pieces leaving the set, so no new requests are issued for them.
+3. Asks the store to release slots outside `keep`. Slots with readers are released when the last reader finishes.
+4. Calls `UpdateCompletion()` for each evicted piece.
+5. Raises priorities for pieces entering the window.
+
+Playback advances in whole pieces, so the trailing window is between `T - 1` and `T` pieces of already-played data. ExoPlayer also has decoded-ahead samples, so the byte position served by HTTP is slightly ahead of the picture. A rewind beyond the trailing window is a normal seek.
+
+A peer may ask for a piece that was announced and has since been evicted. The library rejects such requests when storage is capped **[verified]**. Seeding is limited to what is in the ring.
+
+### 5.8 Prototype results
+
+A temporary Go prototype streamed a 160 MiB torrent (1 MiB pieces) through a 10-slot ring from a loopback peer, with the race detector on.
+
+| Case | Result |
+|---|---|
+| Sequential read of all 160 pieces | Byte-identical; never more than 10 slots used; 150 evictions |
+| 80 random seeks, half cancelled within 30 ms, following S1 to S4 | 40 of 40 uncancelled seeks completed; slowest 208 ms; no wrong bytes; goroutine count returned to baseline |
+| Same, without S3 | Completed; slowest 260 ms; 78 failed piece checks against 42 |
+| Same, without S1 | **Stalled** with no peers left |
+| Storage returning a write error (against S2) | **Download disabled** by the library |
+
+The prototype used the library's own read-ahead, not the scheduler from section 6. It shows the storage approach works with this library version. It does not show behaviour on a real swarm, on a phone, with 16 to 32 MiB pieces, or in DISK mode. Those are Phase 2 and 3 acceptance tests.
+
+## 6. Priority scheduling
+
+At equal priority the library prefers partially downloaded pieces, then rarer pieces, and only then lower indexes **[verified]**. One large "read-ahead" band would therefore not download in order. The scheduler uses the library's levels as ordered bands:
+
+| Band | Library priority | Pieces |
+|---|---|---|
+| Blocking | `Now` | Piece the player is waiting for |
+| Next | `Next` | `c + 1` |
+| Near | `Readahead` | `c + 2`, `c + 3`; the tail anchor while starting |
+| Middle | `High` | The next quarter of the forward window |
+| Far | `Normal` | The rest |
+| Everything else | `None` | |
+
+Bands move forward as pieces complete, so ordering is strict where it matters and allows parallelism further out.
+
+**Head and tail prefetch.** The requested "first 2 to 5% and last 2%" works for small files. For 80 GB it would mean 1.6 to 4 GB of head and 1.6 GB of tail, several times the whole ring. The rule becomes:
+
+```text
+head = clamp(3% of S, 1 piece, F pieces)      # simply the first window
+tail = clamp(2% of S, 1 piece, A pieces)      # pinned until first frame
+```
+
+If the player asks for metadata outside those ranges, its own Range request moves the window there. Prefetch is an optimisation and never a correctness requirement. For large MP4 files whose `moov` spans several pieces, that jump streams `moov` sequentially through the ring.
+
+**Slow peers.** Each second the scheduler checks the blocking piece. If it has not progressed for 3 seconds while other peers deliver, the slowest connections holding its requests are closed (`PeerConn.Close`), which returns the requests to faster peers. At most two are closed per interval and never below 10 connections. `StealRequestGrace` starts at 1 second so requests do not bounce between peers. The library has no classic endgame mode that we rely on.
+
+**Peer limits.** Wi-Fi or Ethernet: 100 connections, up to 120 when speed is below bitrate. Metered or cellular: 45. On memory pressure: 25.
+
+**Bootstrap.** DHT, PEX, trackers and LSD start together. Trackers come from the magnet, then the cache, then a bundled list of at most 20 entries that the user can edit. Private torrents use only their own trackers, with DHT, PEX and LSD off.
+
+## 7. Seeking and cancellation
+
+```mermaid
+sequenceDiagram
+    participant X as ExoPlayer
+    participant H as HTTP server
+    participant S as Scheduler
+    participant R as Ring
+    X->>H: closes connection A (seek)
+    X->>H: GET Range bytes=Y- (request B)
+    H->>H: cancel A's context, same file, older request
+    H->>S: position = Y (overwrites pending)
+    H-->>X: 206 headers
+    alt Y inside the ring
+        R-->>H: bytes immediately
+    else Y outside
+        S->>S: drop priorities, evict, re-band around Y
+        R-->>H: bytes when the piece verifies
+    end
+```
+
+- A newer body request for the same file **supersedes** the older one. Two readers far apart would otherwise compete for slots neither could keep.
+- Cancellation reaches a blocked read through the request context. Closing the reader releases its slot reference.
+- Chunks arriving for the old position fall under S2 and are discarded.
+- During a scrub gesture the app uses ExoPlayer's scrubbing mode and seeks to the final position only when the finger lifts.
+
+## 8. Lifecycle state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> RESOLVING_META: open
+    RESOLVING_META --> SELECTING_FILE: info verified
+    SELECTING_FILE --> PREBUFFERING: file chosen, ring allocated
+    PREBUFFERING --> STREAMING: playhead piece ready
+    STREAMING --> SEEKING: new range outside ring
+    SEEKING --> STREAMING: target piece ready
+    SEEKING --> SEEKING: another seek
+    PREBUFFERING --> SEEKING: jump to tail or resume point
+    RESOLVING_META --> STOPPING: cancel, timeout, error
+    SELECTING_FILE --> STOPPING: cancel, error
+    PREBUFFERING --> STOPPING: stop, error
+    STREAMING --> STOPPING: stop, end, error
+    SEEKING --> STOPPING: stop, error
+    STOPPING --> CLEANED_UP: resources released
+    CLEANED_UP --> IDLE
+```
+
+Pausing is a player state, not an engine state. A swarm stall keeps the state `STREAMING` with `stalled: true` in telemetry. `STOPPING` accepts no input except a repeated stop, which has no effect.
+
+| State | Limit | On expiry |
+|---|---|---|
+| `RESOLVING_META` | 60 s | `E_META_TIMEOUT`, with retry |
+| `SELECTING_FILE` | none | Swarm stays connected, no data downloaded |
+| `PREBUFFERING`, `SEEKING` | none | After 20 s without progress, "waiting for peers" with stop and retry |
+| `STOPPING` | 3 s | Force-close, log, continue to `CLEANED_UP` |
+
+### 8.1 Teardown order
+
+The order matters because unmapping memory another goroutine is reading would crash the process.
+
+1. Reject new calls and cancel the session's root context.
+2. Close the HTTP server and all its connections, without graceful draining.
+3. Wait for handlers and the scheduler.
+4. Drop the torrent and close the client, which closes peers, DHT and listeners.
+5. Wait for storage operations to reach zero, then unmap the ring or close its file. If the 3-second limit has passed, **leave the mapping in place** and report a leak; that is safer than a crash.
+6. Wipe `cacheDir/torrent_stream`.
+7. Return freed memory to the system and emit `CLEANED_UP`.
+
+### 8.2 System events
+
+| Event | Behaviour |
+|---|---|
+| User stops or leaves the player | Player released, then teardown |
+| Activity `onDestroy()` | Nothing by itself, since rotation also triggers it. The service decides |
+| Service `onDestroy()` | Teardown if not already done |
+| `onTaskRemoved()` | Overridden: `pauseAllPlayersAndStopSelf()` and teardown. By default Media3 keeps playing after swipe-away |
+| Home or screen off while playing | Continues as a foreground media service |
+| Paused for 10 minutes | Media3 leaves the foreground state. We stop the stream and keep only the magnet and position in memory |
+| App backgrounded while resolving metadata | No foreground service is allowed yet as nothing is playing. The process may be frozen; the timeout is paused and resolving continues on return |
+| Cold start | Wipe `cacheDir/torrent_stream` before the engine can be created |
+| Process killed | No callback runs. RAM is gone, the disk ring was already unlinked, and cold start clears the directory |
+
+### 8.3 Memory pressure
+
+`onTrimMemory()` alone is not enough. On Android 14 to 17 (API 34 to 37) apps receive none of the `RUNNING_*` levels, so a playing app gets no warning of low memory. From API 38, `RUNNING_LOW` and `RUNNING_CRITICAL` return with a new meaning: pressure against the app's own limit. The controller therefore also polls `getMemoryInfo()` every 5 seconds while streaming.
+
+| Signal | Action |
+|---|---|
+| `UI_HIDDEN` | None while playing |
+| `BACKGROUND`, or `availMem` below 1.5 times the system threshold | Level 1: 45 peers, trailing window to one piece |
+| `RUNNING_LOW` where delivered, or `availMem` below 1.2 times the threshold | Level 2: 25 peers, trailing window to zero, return Go memory |
+| `RUNNING_CRITICAL` where delivered, or `lowMemory == true` | Level 3: also shrink the ring to five slots and release the pages |
+| Level 3 persists for 15 s in RAM mode | Reopen the stream at the same position in DISK mode, costing one rebuffer |
+
+Levels relax one step after 60 quiet seconds.
+
+### 8.4 Network changes
+
+| Change | Behaviour |
+|---|---|
+| Wi-Fi to cellular | Pause downloading unless the user allows mobile data (off by default). If allowed, apply the metered peer limit |
+| Any change of default network | Old sockets are dead. Close all peer connections, call `Reannounce()`, re-announce to DHT and update the LSD interface |
+| Network lost | Keep the ring; playback continues from it; show "offline" when it runs dry |
+| VPN on or off | Treated as a network change |
+
+The loopback server is unaffected, so the player keeps its connection and only waits. Its read timeout is therefore longer than a normal handover (see CONTRACTS section 2.6).
+
+## 9. Multi-file torrents
+
+1. Keep files with a video extension. Ignore names containing `sample` and anything under 5% of the largest video, unless that leaves nothing.
+2. One candidate: play it.
+3. Several, with the largest at least three times the next: play it and offer "Other files".
+4. Several of similar size, or names with `S01E02`, `1x02` or "Episode 2" patterns: show the picker, grouped by season and in natural order. After an episode, offer the next one; it is a new stream in the same torrent.
+5. No playable file: `E_NO_VIDEO`, listing the contents.
+
+**Shared boundary pieces.** In v1 torrents a piece may contain the end of one file and the start of the next. The ring stores pieces, and HTTP serves only the selected file's bytes from them.
+
+**External subtitles.** Matching `.srt`, `.ass`, `.ssa` and `.vtt` files up to 4 MiB are downloaded before playback and held in memory outside the ring (16 MiB in total), so they never compete with video. Archive files (`.rar`, `.zip`) are not supported.
+
+## 10. Failure handling
+
+| Failure | User sees | Engine does |
+|---|---|---|
+| No peers | "No one is sharing this right now" with retry | Keeps announcing until stopped |
+| Slower than bitrate | "Connection is slower than this video needs" with both rates | Raises peer limit within its cap |
+| Piece fails its hash | Nothing | Refetches; the library deals with the peer |
+| Unsupported video codec | Codec name and explanation | Stops |
+| Unsupported audio track | Switches to another track, or plays muted with a notice | Continues |
+| Free space under 500 MB in DISK mode | Warning before start | Refuses if the ring cannot be reserved |
+| Go panic | Error card | Facade recovers its own goroutines. A panic inside a library goroutine still ends the process |
+
+## 11. Security and privacy
+
+- The server listens on `127.0.0.1` only. Other apps on the phone can reach loopback ports, so each stream needs a random 128-bit token.
+- `Host` is checked and no CORS headers are sent, which blocks web pages from reading the stream.
+- File names from torrents are display text only and never become file paths.
+- Magnet links, infohashes and titles are never logged in release builds. Android backup is off for the app.
+- BitTorrent exposes the user's IP address to peers. The first-run screen says this plainly.
+- With the optional cache enabled, infohashes leave the device. It is off unless configured (CONTRACTS section 4).
