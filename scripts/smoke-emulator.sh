@@ -1,29 +1,40 @@
 #!/usr/bin/env bash
-# Starts an emulator with 16 KB pages, installs an APK, and waits for the engine check
-# in MainActivity to report PASS. Needs KVM.
+# Streams generated videos from this computer to an app on an emulator with 16 KB pages.
+# The e2e APK drives the screens; the checks that need root run from here. Needs KVM, Go,
+# and ffmpeg.
 #
-# Usage: smoke-emulator.sh <app.apk>
+# Usage: smoke-emulator.sh <app.apk> <e2e.apk> <output directory for pictures and logs>
 set -euo pipefail
 
-apk=${1:?usage: $0 <app.apk>}
+usage="usage: $0 <app.apk> <e2e.apk> <output directory>"
+apk=${1:?$usage}
+e2e=${2:?$usage}
+out=${3:?$usage}
+here=$(cd "$(dirname "$0")" && pwd)
 image='system-images;android-36;google_apis_ps16k;x86_64'
 app=io.github.devhari1433.torrentstreamer
+data=/data/data/$app
 tools="${ANDROID_HOME:?}/cmdline-tools/latest/bin"
 adb="$ANDROID_HOME/platform-tools/adb"
 
 work=$(mktemp -d)
-emulator=
+pids=()
 finish() {
   status=$?
+  "$adb" logcat -d >"$out/logcat.txt" 2>/dev/null || true
+  "$adb" pull "/sdcard/Android/data/$app.e2e/files/shots" "$out" >/dev/null 2>&1 || true
   if [ $status -ne 0 ]; then
     echo "--- end of the emulator log" >&2
-    tail -40 "$work/emulator.log" >&2 || true
+    tail -20 "$work/emulator.log" >&2 || true
+    echo "--- the app's log" >&2
+    grep -E "AndroidRuntime|DEBUG  |linker|ExoPlayer|GoLog|torrentstreamer" "$out/logcat.txt" | tail -80 >&2 || true
   fi
-  [ -z "$emulator" ] || kill "$emulator" 2>/dev/null || true
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   rm -rf "$work"
   exit $status
 }
 trap finish EXIT
+mkdir -p "$out"
 # avdmanager and the emulator do not agree on a default directory.
 export ANDROID_AVD_HOME="$work/avd"
 mkdir "$ANDROID_AVD_HOME"
@@ -33,6 +44,19 @@ echo no | "$tools/avdmanager" create avd --force --name smoke --package "$image"
 "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
   -gpu swiftshader_indirect -memory 4096 >"$work/emulator.log" 2>&1 &
 emulator=$!
+pids+=("$emulator")
+
+# While it boots.
+"$here/make-test-media.sh" "$work/media"
+(cd "$here/../go-engine" && go build -tags=nosqlite,noboltdb,nowebtorrent -o "$work/seed" ./testkit/seed)
+declare -A magnet
+for name in Film Show; do
+  "$work/seed" "$work/media/$name" >"$work/$name.magnet" &
+  pids+=($!)
+  for _ in $(seq 100); do [ -s "$work/$name.magnet" ] && break; sleep 0.2; done
+  magnet[$name]=$(cat "$work/$name.magnet")
+  [ -n "${magnet[$name]}" ] || { echo "error: no magnet link for $name" >&2; exit 1; }
+done
 
 "$adb" start-server
 SECONDS=0
@@ -45,18 +69,63 @@ echo "booted in $SECONDS s"
 echo "page size: $("$adb" shell getconf PAGE_SIZE)"
 [ "$("$adb" shell getconf PAGE_SIZE | tr -d '\r')" = 16384 ]
 
+
+sh() { "$adb" shell "$1" | tr -d '\r'; }
+until_ok() { # <seconds> <what> <command>
+  local end=$((SECONDS + $1))
+  until eval "$3"; do
+    [ $SECONDS -lt $end ] || { echo "error: $2" >&2; return 1; }
+    sleep 0.5
+  done
+}
+
 "$adb" install "$apk"
-"$adb" logcat -c
-"$adb" shell am start -W -n "$app/.MainActivity"
-for _ in $(seq 60); do
-  line=$("$adb" logcat -d -s EngineCheck:I | grep -E 'PASS|FAIL' || true)
-  if [ -n "$line" ]; then
-    echo "$line"
-    [[ $line == *PASS* ]]
-    exit
-  fi
-  sleep 1
+"$adb" install "$e2e"
+for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+  sh "settings put global $scale 0"
 done
-echo "error: no result from the app" >&2
-"$adb" logcat -d | grep -E "AndroidRuntime|DEBUG|linker|$app" | tail -100 >&2
-exit 1
+sh 'wm dismiss-keyguard'
+"$adb" logcat -c
+
+echo '--- screens and playback'
+sh "am instrument -w -r -e film '${magnet[Film]}' -e show '${magnet[Show]}' $app.e2e/androidx.test.runner.AndroidJUnitRunner" \
+  | tee "$out/instrumentation.txt" | grep -E '^(INSTRUMENTATION_STATUS: (test|stack)=|INSTRUMENTATION_(RESULT|CODE)|OK|FAILURES|Tests run)|AssertionError|StreamingTest\.kt' || true
+grep -q '^OK (4 tests)' "$out/instrumentation.txt"
+
+echo '--- nothing is left behind'
+"$adb" root >/dev/null
+"$adb" wait-for-device
+uid=$(sh "stat -c %u $data")
+playing() { sh 'dumpsys media_session' | grep -A8 "package=$app" | grep -qE 'state=(PLAYING\()?3'; }
+start_film() {
+  sh "am start -W -a android.intent.action.VIEW -d '${magnet[Film]}' $app/.MainActivity" >/dev/null
+  until_ok 60 'playback did not start' playing
+}
+sockets() { sh "cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 | awk '\$8 == $uid'"; }
+services() { sh "dumpsys activity services $app" | grep ServiceRecord || true; }
+leftovers() { sh "ls -A $data/cache/torrent_stream 2>/dev/null"; }
+
+start_film
+[ -n "$(sockets)" ] || { echo 'error: the socket check sees nothing while streaming' >&2; exit 1; }
+[ -n "$(services)" ] || { echo 'error: the service check sees nothing while streaming' >&2; exit 1; }
+task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+sh "am stack remove $task"
+until_ok 3 'the service survived the removal of the task' '[ -z "$(services)" ]'
+until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]'
+[ -z "$(leftovers)" ] || { echo "error: left in the cache: $(leftovers)" >&2; exit 1; }
+echo 'swiping the app away ends the service, the sockets and the cache'
+
+start_film
+sh "kill -9 \$(pidof $app)"
+# What a crash in DISK mode can leave.
+sh "mkdir -p $data/cache/torrent_stream/s-old && echo x >$data/cache/torrent_stream/s-old/ring.bin && chown -R $uid:$uid $data/cache/torrent_stream && restorecon -RF $data/cache"
+[ -n "$(leftovers)" ]
+sh "am start -W -n $app/.MainActivity" >/dev/null
+until_ok 10 'the start did not clean the old cache' '[ -z "$(leftovers)" ]'
+echo 'the first start after a crash cleans the cache'
+
+files=$(sh "find $data /sdcard/Android/data/$app -type f -size +1024k 2>/dev/null | grep -v profile || true")
+[ -z "$files" ] || { echo "error: large files are left: $files" >&2; exit 1; }
+"$adb" logcat -d >"$out/logcat.txt"
+if grep -iE 'bearer [a-z0-9]' "$out/logcat.txt"; then echo 'error: the token is in the log' >&2; exit 1; fi
+echo PASS
