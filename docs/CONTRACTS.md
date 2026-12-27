@@ -70,6 +70,9 @@ func (e *Engine) SelectFile(sessionID string, fileIndex int32, policyJSON string
 // SetNetwork reports the current default network (NetworkState JSON).
 func (e *Engine) SetNetwork(networkJSON string) error
 
+// SetUploadLimit changes the upload cap at once, also for the current stream.
+func (e *Engine) SetUploadLimit(bytesPerSec int64) error
+
 // SetMemoryPressure applies level 0 (normal) to 3 (critical).
 func (e *Engine) SetMemoryPressure(level int32) error
 
@@ -102,6 +105,7 @@ interface TorrentEngine {
     suspend fun stop(session: SessionId)
     suspend fun setNetwork(state: NetworkState)
     suspend fun setMemoryPressure(level: MemoryPressure)
+    suspend fun setUploadLimit(bytesPerSec: Long)
     suspend fun close()
 }
 ```
@@ -289,10 +293,10 @@ Errors have an empty body.
 |---|---|
 | Client sends headers slowly | Closed after 5 s (`ReadHeaderTimeout`) |
 | Waiting for a piece | No server timeout. The body waits until data, cancel or stop |
-| Client stops reading because it is paused or full | No write timeout. TCP flow control holds the handler; the slot being sent stays referenced |
+| Client stops reading because it is paused or full | No write timeout. TCP flow control holds the handler. It keeps only its own copy buffer, so no slot stays referenced |
 | Client closes the connection | Request context cancelled; handler returns within 100 ms (target) |
 | New `GET` for the same video file | The older request is cancelled, then the new one is served |
-| `HEAD`, or a subtitle request | Never supersedes anything |
+| `HEAD`, or a subtitle request | Never supersedes anything. A subtitle body waits until that file has been fetched, without affecting video |
 | Session stops during a body | Connection aborted. The client sees an unexpected end, not a clean one, because fewer bytes than `Content-Length` arrived |
 | More than 8 connections | Oldest idle connection closed |
 
@@ -378,7 +382,7 @@ Sent every second while a session is active, every 5 seconds when the UI is hidd
 | `downMBps`, `upMBps` | Payload rate, 3-second moving average, 1 MB = 1,000,000 bytes |
 | `requiredMBps` | File bytes divided by duration. `null` until Kotlin knows the duration, which it then fills in itself |
 | `seedersConnected` | Connected peers that have the whole torrent |
-| `prebufferPct` | Verified bytes of the pieces needed for first frame, 0 to 100. Fixed at 100 once streaming |
+| `prebufferPct` | Verified share of the pieces that end `PREBUFFERING` (playhead and next, or one piece of 32 MiB or more), 0 to 100. Fixed at 100 once streaming |
 | `bufferedAheadMB` | Verified bytes contiguous from the playhead |
 | `cacheUsedMB` | Occupied slots times piece length |
 | `playheadByte` | Next byte to be sent to the player. It runs slightly ahead of the picture |
@@ -391,7 +395,7 @@ Piece map characters: `V` verified, `P` playhead, `F` partly downloaded, `W` wan
 
 ### 4.1 Activation
 
-`UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are read from `local.properties` into `BuildConfig`. If either is empty, a no-op implementation is used and no request is ever made. The app must behave identically apart from metadata speed. Kotlin owns this client; Go never contacts Upstash.
+`UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are read from `local.properties` into `BuildConfig`. When both are present, Settings shows a toggle for the cache. If either is empty, a no-op implementation is used and no request is ever made. The app must behave identically apart from metadata speed. Kotlin owns this client; Go never contacts Upstash.
 
 ### 4.2 Calls
 

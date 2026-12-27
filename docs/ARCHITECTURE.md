@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Phase 1 specification, awaiting approval. No feature code exists yet.
+Status: approved on 27 December 2026. Phase 2 implements it.
 Companion documents: [CONTRACTS.md](CONTRACTS.md), [TECH_DECISIONS_AND_RISKS.md](TECH_DECISIONS_AND_RISKS.md), [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md).
 
 Statements marked **[verified]** were checked in Phase 1 against the pinned library source or with a throwaway test. Performance numbers are targets unless marked that way.
@@ -149,7 +149,7 @@ If `5 * P` exceeds 350 MiB the engine returns `E_PIECE_TOO_LARGE`, so 64 MiB pie
 | Region | Slots | Purpose |
 |---|---|---|
 | Trailing `T` | `max(1, round(0.125 * N))` | Short rewinds. This is 10 to 15% **of the ring**, not of the file |
-| Anchor `A` | 1 while starting, then 0 | Holds the tail piece (Cues or `moov`) until first frame |
+| Anchor `A` | `clamp(2% of S in pieces, 1, N / 8)`, at least 1, while starting; then 0 | Holds the tail (Cues or `moov`) until the player has started. Afterwards one slot is lent to subtitle fetches |
 | Spare `E` | 1 | Absorbs chunks still in flight when the window moves |
 | Forward `F` | `N - T - A - E` | Current piece plus read-ahead |
 
@@ -168,7 +168,7 @@ For an 80 GB, two-hour film the average rate is about 11 MB/s (89 Mbit/s). The 3
 ### 5.3 Memory placement
 
 - **RAM mode** maps the ring with anonymous `mmap`, outside the Go heap. A 350 MiB Go allocation would count toward garbage-collector pacing and could let the heap grow to about twice its live size.
-- **DISK mode** creates one file in `cacheDir/torrent_stream`, reserves its full size, then **unlinks it immediately** and works through the open descriptor. The kernel frees the space when the process dies for any reason, so even a crash leaves no video data. The directory wipe remains as a second line of defence.
+- **DISK mode** creates one file in `cacheDir/torrent_stream`, **unlinks it immediately**, reserves its full size with `fallocate`, and works through the open descriptor. If the file system does not support `fallocate` (`EOPNOTSUPP`), it uses a sparse `ftruncate` after checking free space. It never writes zeros at startup. The kernel frees the space when the process dies for any reason, so even a crash leaves no video data. The directory wipe remains as a second line of defence.
 - The Go heap gets `debug.SetMemoryLimit(160 MiB)` and `GOGC=50`. This limit does not cover the mapped ring.
 - ExoPlayer's default video buffer target is 125 MiB on the Java heap **[verified: `DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE = 131072000`]**. The Go ring is the real buffer, so ExoPlayer is configured with a 32 MiB target.
 
@@ -313,7 +313,7 @@ stateDiagram-v2
     IDLE --> RESOLVING_META: open
     RESOLVING_META --> SELECTING_FILE: info verified
     SELECTING_FILE --> PREBUFFERING: file chosen, ring allocated
-    PREBUFFERING --> STREAMING: playhead piece ready
+    PREBUFFERING --> STREAMING: playhead and next piece ready
     STREAMING --> SEEKING: new range outside ring
     SEEKING --> STREAMING: target piece ready
     SEEKING --> SEEKING: another seek
@@ -326,6 +326,8 @@ stateDiagram-v2
     STOPPING --> CLEANED_UP: resources released
     CLEANED_UP --> IDLE
 ```
+
+`PREBUFFERING` ends when the playhead piece **and the next one** are verified, or the playhead piece alone when pieces are 32 MiB or larger. The app keeps `playWhenReady` off behind the buffering overlay until then, so playback does not show one frame and stall. `SEEKING` ends when the target piece is verified.
 
 Pausing is a player state, not an engine state. A swarm stall keeps the state `STREAMING` with `stalled: true` in telemetry. `STOPPING` accepts no input except a repeated stop, which has no effect.
 
@@ -380,8 +382,8 @@ Levels relax one step after 60 quiet seconds.
 
 | Change | Behaviour |
 |---|---|
-| Wi-Fi to cellular | Pause downloading unless the user allows mobile data (off by default). If allowed, apply the metered peer limit |
-| Any change of default network | Old sockets are dead. Close all peer connections, call `Reannounce()`, re-announce to DHT and update the LSD interface |
+| Wi-Fi to cellular, or starting on cellular | Pause downloading unless the user allows mobile data (off by default) and show a one-tap "Allow mobile data for this stream?" dialog. If allowed, apply the metered peer limit |
+| Any change of default network | Old sockets are dead. Close all peer connections, call `Reannounce()`, and re-announce to DHT. LSD keeps the interface it had when the stream opened, which the library cannot change later |
 | Network lost | Keep the ring; playback continues from it; show "offline" when it runs dry |
 | VPN on or off | Treated as a network change |
 
@@ -397,7 +399,7 @@ The loopback server is unaffected, so the player keeps its connection and only w
 
 **Shared boundary pieces.** In v1 torrents a piece may contain the end of one file and the start of the next. The ring stores pieces, and HTTP serves only the selected file's bytes from them.
 
-**External subtitles.** Matching `.srt`, `.ass`, `.ssa` and `.vtt` files up to 4 MiB are downloaded before playback and held in memory outside the ring (16 MiB in total), so they never compete with video. Archive files (`.rar`, `.zip`) are not supported.
+**External subtitles.** Matching `.srt`, `.ass`, `.ssa` and `.vtt` files up to 4 MiB are fetched **after streaming begins**, or on request, one piece at a time through the lent anchor slot. They never delay the first frame. Once complete they are held in memory outside the ring (16 MiB in total). Archive files (`.rar`, `.zip`) are not supported.
 
 ## 10. Failure handling
 

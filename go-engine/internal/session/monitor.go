@@ -1,0 +1,135 @@
+package session
+
+import (
+	"time"
+
+	"github.com/anacrolix/torrent"
+
+	"github.com/dev-hari1433/torrent-streamer-mobile/go-engine/internal/ringstore"
+	"github.com/dev-hari1433/torrent-streamer-mobile/go-engine/internal/scheduler"
+	"github.com/dev-hari1433/torrent-streamer-mobile/go-engine/internal/telemetry"
+)
+
+const (
+	checkInterval = time.Second
+	noPeersAfter  = 20 * time.Second
+)
+
+// monitor watches for slow peers and reports telemetry.
+func (s *Session) monitor() {
+	check := time.NewTicker(checkInterval)
+	defer check.Stop()
+	report := time.NewTicker(s.cfg.TelemetryInterval)
+	defer report.Stop()
+	var (
+		slow      scheduler.SlowPeers[*torrent.PeerConn]
+		down, up  telemetry.Rate
+		alone     time.Duration
+		toldAlone bool
+	)
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-check.C:
+			s.checkPeers(&slow)
+			if s.t.Stats().ActivePeers > 0 {
+				alone, toldAlone = 0, false
+			} else if alone += checkInterval; alone >= noPeersAfter && !toldAlone {
+				toldAlone = true
+				s.cfg.Emit("NOTICE", map[string]any{"code": "NO_PEERS"})
+			}
+		case now := <-report.C:
+			s.cfg.Emit("TELEMETRY", s.sample(now, &down, &up))
+		}
+	}
+}
+
+func (s *Session) checkPeers(slow *scheduler.SlowPeers[*torrent.PeerConn]) {
+	st := s.current()
+	if st == nil {
+		return
+	}
+	u := st.lastUpdate()
+	paused := false
+	select {
+	case <-s.downloadsAllowed():
+	default:
+		paused = true
+	}
+	if paused || s.store.Verified(u.Blocking) {
+		s.setBoost(false)
+		return
+	}
+	now := time.Now()
+	var peers []scheduler.Peer[*torrent.PeerConn]
+	for _, c := range s.t.PeerConns() {
+		stats := c.Stats()
+		peers = append(peers, scheduler.Peer[*torrent.PeerConn]{
+			ID: c, UsefulBytes: stats.BytesReadUsefulData.Int64(), HeldFor: s.owed.since(c, u.Blocking, now),
+		})
+	}
+	for _, c := range slow.Check(now, peers) {
+		c.Close()
+	}
+	s.setBoost(st.stalled())
+}
+
+func (st *stream) stalled() bool {
+	return st.waiting.Load() && time.Since(time.Unix(0, st.lastSent.Load())) >= stallAfter
+}
+
+func (s *Session) sample(now time.Time, down, up *telemetry.Rate) telemetry.Sample {
+	stats := s.t.Stats()
+	got := stats.BytesReadData.Int64()
+	out := telemetry.Sample{
+		State:            string(s.State()),
+		DownMBps:         telemetry.MB(int64(down.Add(now, got))),
+		UpMBps:           telemetry.MB(int64(up.Add(now, stats.BytesWrittenData.Int64()))),
+		PeersConnected:   stats.ActivePeers,
+		SeedersConnected: stats.ConnectedSeeders,
+		PeersKnown:       stats.TotalPeers,
+		DownloadedMB:     telemetry.MB(got),
+		HashFailures:     stats.PiecesHashedBad.Int64(),
+	}
+	st := s.current()
+	if st == nil {
+		return out
+	}
+	use := s.store.Usage()
+	u := st.lastUpdate()
+	status := s.store.Status(u.Window)
+	out.Mode = string(use.Mode)
+	out.Stalled = st.stalled()
+	out.CacheUsedMB = telemetry.MB(int64(use.Used) * use.PieceLength)
+	out.CacheCapMB = telemetry.MB(int64(use.Slots) * use.PieceLength)
+	out.PlayheadByte = st.pos.Load()
+	out.FileBytes = st.file.Length()
+	out.WastedMB = telemetry.MB(got - stats.BytesReadUsefulData.Int64() + use.DiscardedBytes)
+	out.PieceMap = telemetry.Map(u.Window, u.Piece, status)
+	if u.Verified > 0 {
+		end := int64(u.Piece+u.Verified) * use.PieceLength
+		ahead := min(end-st.file.Offset(), st.file.Length()) - out.PlayheadByte
+		out.BufferedAheadMB = telemetry.MB(max(0, ahead))
+	}
+	out.PrebufferPct = 100
+	if out.State == string(Prebuffering) {
+		out.PrebufferPct = st.prebufferPct(u, status)
+	}
+	return out
+}
+
+func (st *stream) prebufferPct(u scheduler.Update, status []ringstore.PieceStatus) int {
+	need := st.startPieces(u.Piece)
+	sum := int64(0)
+	for i := range need {
+		if j := u.Piece + i - u.Window.Begin; j >= 0 && j < len(status) {
+			if status[j].Verified {
+				sum += st.plan.PieceLength
+			} else {
+				sum += min(status[j].Bytes, st.plan.PieceLength)
+			}
+		}
+	}
+	return int(100 * sum / (int64(need) * st.plan.PieceLength))
+}

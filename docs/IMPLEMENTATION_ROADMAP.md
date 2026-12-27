@@ -1,6 +1,6 @@
 # Implementation Roadmap
 
-Status: Phase 1 specification. Phase 2 starts after the review checklist in section 5 is approved.
+Status: approved on 27 December 2026. Phase 2 is delivered in two batches: M0 to M4, then M5 to M9 after a review of the first.
 
 ## 1. Repository layout
 
@@ -79,18 +79,19 @@ M5 and M7 can run beside M1 to M4 by using a fake engine and a local test file.
 
 ### M0. Build pipeline
 
-Go module, Gradle project, version catalogue, scripts, and `ci.yml` on `ubuntu-latest` with JDK 17, Go 1.26.12 and NDK r28c.
+Go module, Gradle project, version catalogue, scripts, and `ci.yml` on `ubuntu-latest` with JDK 21, Go 1.26.12 and NDK r28c.
 
 - A pull request builds the AAR and debug and release APKs, runs tests, and uploads artifacts.
 - `check-16kb.sh` passes on the APK and **fails** on a deliberately misaligned library.
 - The trial app calls `BuildInfo()` through R8-minified code on an emulator.
-- The version set builds on JDK 17.
+- The version set builds on JDK 21 with bytecode target 17.
 - Two clean builds of the same commit produce identical `libgojni.so` files, or the reason they cannot is documented.
 
 ### M1. Ring store
 
 `storage.ClientImpl` with RAM and DISK backings and the loopback test kit.
 
+- DISK mode reserves its file with `fallocate`, falling back to `ftruncate`, and never writes zeros at startup.
 - Rules S1 to S6 each have a test that fails when the rule is removed. S7 to S9 belong to M2 and M3.
 - Never more than `N` slots used, for 32 KiB, 1 MiB, 16 MiB and 32 MiB pieces.
 - DISK mode: the directory listing is empty while streaming, occupied space never exceeds 250 MiB, and killing the process frees it.
@@ -143,6 +144,9 @@ Home (paste magnet, open `.torrent`, handle `magnet:` links), file picker, playe
 - Every engine state and error code has a designed screen or message.
 - TalkBack can operate the full path from paste to playback. Touch targets are at least 48 dp.
 - Statistics show the fields in CONTRACTS 3.3.
+- Starting on mobile data while it is off shows a one-tap "Allow mobile data for this stream?" dialog.
+- Settings has the upload cap (256 KB/s by default, Wi-Fi presets up to 2 MB/s) and, when keys are present, the metadata cache toggle.
+- Playback starts only after the engine leaves `PREBUFFERING`.
 
 ### M8. Optional metadata cache
 
@@ -219,26 +223,27 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 
 - [x] **Licence.** Keep Jellyfin's GPL-3.0 decoder and distribute the APK under GPL-3.0 (D2, option A).
 
-**Changes from the brief to approve**
+**Approved changes from the brief**
 
-- [ ] **Prefetch is bounded.** 2 to 5% plus 2% of an 80 GB file is 3.2 to 5.6 GB and cannot fit the ring. Prefetch becomes the first window plus the tail piece (ARCHITECTURE 6).
-- [ ] **Trailing 10 to 15% means of the ring**, not of the file (ARCHITECTURE 5.2).
-- [ ] **Large-piece torrents do not start instantly.** At least one whole 16 to 32 MiB piece must arrive first (ARCHITECTURE 5.1).
-- [ ] **Memory polling is added**, because Android 14 to 17 send a playing app no low-memory `onTrimMemory` levels (ARCHITECTURE 8.3).
-- [ ] **Activity `onDestroy()` does not stop the stream**, as rotation triggers it. The service's does (ARCHITECTURE 8.2).
-- [ ] **Stream requests need a token header**, since other apps can reach loopback ports (CONTRACTS 2.2).
-- [ ] **WebTorrent peers are left out**, which also fixes a build failure (D3).
+- [x] **Prefetch is bounded.** 2 to 5% plus 2% of an 80 GB file is 3.2 to 5.6 GB and cannot fit the ring. Prefetch becomes the first window plus the tail piece (ARCHITECTURE 6).
+- [x] **Trailing 10 to 15% means of the ring**, not of the file (ARCHITECTURE 5.2).
+- [x] **Large-piece torrents do not start instantly.** At least one whole 16 to 32 MiB piece must arrive first (ARCHITECTURE 5.1).
+- [x] **Memory polling is added**, because Android 14 to 17 send a playing app no low-memory `onTrimMemory` levels (ARCHITECTURE 8.3).
+- [x] **Activity `onDestroy()` does not stop the stream**, as rotation triggers it. The service's does (ARCHITECTURE 8.2).
+- [x] **Stream requests need a token header**, since other apps can reach loopback ports (CONTRACTS 2.2).
+- [x] **WebTorrent peers are left out**, which also fixes a build failure (D3).
 
-**Versions to approve**
+**Approved versions**
 
-- [ ] Media3 **1.9.5**, not 1.11.2, to match Jellyfin 1.9.0+1 (D1).
-- [ ] Go **1.26.12** exactly.
-- [ ] OkHttp, Compose, Lifecycle, Navigation and Core held below their newest releases by `compileSdk 36`.
+- [x] Media3 **1.9.5**, not 1.11.2, to match Jellyfin 1.9.0+1 (D1).
+- [x] Go **1.26.12** exactly.
+- [x] OkHttp, Compose, Lifecycle, Navigation and Core held below their newest releases by `compileSdk 36`.
+- [x] JDK 21 for builds, with bytecode target 17.
 
-**Defaults you may want to change**
+**Approved defaults**
 
-- [ ] Mobile data off until the user allows it.
-- [ ] Upload limited to 256 KB/s.
-- [ ] Stream stops after 10 paused minutes.
-- [ ] Torrents with pieces over 64 MiB refused; on low-RAM phones, 64 MiB pieces are refused too.
-- [ ] GitHub Releases as the assumed channel; Google Play policy not yet researched.
+- [x] Mobile data off until the user allows it.
+- [x] Upload limited to 256 KB/s.
+- [x] Stream stops after 10 paused minutes.
+- [x] Torrents with pieces over 64 MiB refused; on low-RAM phones, 64 MiB pieces are refused too.
+- [x] GitHub Releases as the assumed channel; Google Play policy not yet researched.
