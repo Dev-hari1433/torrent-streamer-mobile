@@ -105,7 +105,8 @@ start_film() {
   sh "am start -W -a android.intent.action.VIEW -d '${magnet[Film]}' $app/.MainActivity" >/dev/null
   until_ok 60 'playback did not start' playing
 }
-sockets() { sh "cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 | awk '\$8 == $uid'"; }
+# Inode 0 means that the app has closed it, and only the kernel is still saying goodbye.
+sockets() { sh "cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 | awk '\$8 == $uid && \$10 != 0'"; }
 services() { sh "dumpsys activity services $app" | grep ServiceRecord || true; }
 leftovers() { sh "ls -A $data/cache/torrent_stream 2>/dev/null"; }
 
@@ -119,7 +120,7 @@ playing || { echo 'error: another app could stop the player' >&2; exit 1; }
 task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
 sh "am stack remove $task"
 until_ok 3 'the service survived the removal of the task' '[ -z "$(services)" ]'
-until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]'
+until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; exit 1; }
 [ -z "$(leftovers)" ] || { echo "error: left in the cache: $(leftovers)" >&2; exit 1; }
 echo 'swiping the app away ends the service, the sockets and the cache'
 

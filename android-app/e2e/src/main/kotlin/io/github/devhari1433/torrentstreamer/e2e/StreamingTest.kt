@@ -5,11 +5,13 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
@@ -109,6 +111,14 @@ class StreamingTest {
         find(By.text("Video needs"))
         find(By.text("RAM"))
         shot("stats")
+        // For the log, to judge the numbers over time.
+        repeat(5) {
+            Log.i("StreamingTest", device.findObject(By.res("stats")).findObjects(By.clazz("android.widget.TextView")).joinToString { it.text })
+            Thread.sleep(2_000)
+        }
+        device.findObject(By.res("stats")).scroll(Direction.DOWN, 1f)
+        find(By.text("Pieces"))
+        shot("stats-map")
         device.pressBack()
 
         val before = position()

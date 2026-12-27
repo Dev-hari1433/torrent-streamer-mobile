@@ -1,6 +1,7 @@
 package io.github.devhari1433.torrentstreamer.ui
 
 import android.content.pm.ActivityInfo
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -195,10 +196,21 @@ private fun Video(player: Player, aspect: Aspect, keepScreenOn: Boolean) = Andro
     update = {
         it.player = player
         it.resizeMode = aspect.mode
+        it.keepSubtitlesOnScreen(cropped = aspect == Aspect.ZOOM)
         it.keepScreenOn = keepScreenOn
     },
     onRelease = { it.player = null },
 )
+
+/** Subtitles belong to the picture, but a cropped picture would cut them off. */
+@OptIn(UnstableApi::class)
+private fun PlayerView.keepSubtitlesOnScreen(cropped: Boolean) {
+    val subtitles = subtitleView ?: return
+    val parent = if (cropped) this else findViewById<ViewGroup>(androidx.media3.ui.R.id.exo_content_frame)
+    if (subtitles.parent === parent) return
+    (subtitles.parent as ViewGroup).removeView(subtitles)
+    parent.addView(subtitles)
+}
 
 @Composable
 private fun StartOverlay(

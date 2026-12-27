@@ -292,7 +292,7 @@ Errors have an empty body.
 | New `GET` for the same video file | The older request is cancelled, then the new one is served |
 | `HEAD`, or a subtitle request | Never supersedes anything. A subtitle body waits until that file has been fetched, without affecting video |
 | Session stops during a body | Connection aborted. The client sees an unexpected end, not a clean one, because fewer bytes than `Content-Length` arrived |
-| More than 8 connections | Oldest idle connection closed |
+| End of a response | Connection closed. Android would otherwise keep its end open for minutes after the stream |
 
 Player settings that match: connect timeout 5 s, read timeout 60 s, and a `LoadErrorHandlingPolicy` that keeps retrying with 0.5 to 5 s back-off while the engine state is `PREBUFFERING`, `STREAMING` or `SEEKING`. With Media3's default 8-second read timeout, a short swarm stall would appear as a playback error.
 

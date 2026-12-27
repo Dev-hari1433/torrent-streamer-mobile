@@ -335,32 +335,28 @@ func TestSlowReaderIsNotCutOff(t *testing.T) {
 	}
 }
 
-func TestIdleConnectionsAreBounded(t *testing.T) {
+// The client's end of an idle connection would outlive the stream.
+func TestConnectionsAreNotReused(t *testing.T) {
 	s, _ := start(t, bytesFile(0, "a.mkv", content(10)))
-	var conns []net.Conn
-	for range 12 {
-		c, err := net.Dial("tcp4", s.host)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		r := request(t, s, "GET", s.URL(0))
-		r.Write(c)
-		res, err := http.ReadResponse(bufio.NewReader(c), r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, res.Body)
-		conns = append(conns, c)
+	c, err := net.Dial("tcp4", s.host)
+	if err != nil {
+		t.Fatal(err)
 	}
-	eventually(t, time.Second, "idle limit", func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.conns <= maxConnections
-	})
-	conns[0].SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := conns[0].Read(make([]byte, 1)); err != io.EOF {
-		t.Errorf("oldest connection still open: %v", err)
+	defer c.Close()
+	r := request(t, s, "GET", s.URL(0))
+	r.Write(c)
+	in := bufio.NewReader(c)
+	res, err := http.ReadResponse(in, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, res.Body)
+	if !res.Close {
+		t.Error("the client was not told that the connection closes")
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := in.ReadByte(); err != io.EOF {
+		t.Errorf("connection still open: %v", err)
 	}
 }
 

@@ -23,8 +23,6 @@ import (
 
 const (
 	readHeaderTimeout = 5 * time.Second
-	idleTimeout       = 60 * time.Second
-	maxConnections    = 8
 	copyBufferSize    = 64 << 10
 )
 
@@ -59,8 +57,6 @@ type Server struct {
 	stopping    bool
 	cancelVideo context.CancelFunc
 	videoGen    uint64
-	idle        []net.Conn // oldest first
-	conns       int
 }
 
 // Start listens on a new port and serves files.
@@ -82,11 +78,12 @@ func Start(infohash string, files []File) (*Server, error) {
 	s.http = &http.Server{
 		Handler:           http.HandlerFunc(s.serve),
 		ReadHeaderTimeout: readHeaderTimeout,
-		IdleTimeout:       idleTimeout,
-		ConnState:         s.connState,
 		BaseContext:       func(net.Listener) context.Context { return s.ctx },
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	// Android keeps unused connections open for minutes, also after the stream has ended.
+	// A new one costs almost nothing on loopback.
+	s.http.SetKeepAlivesEnabled(false)
 	s.served.Go(func() { _ = s.http.Serve(ln) })
 	return s, nil
 }
@@ -113,29 +110,6 @@ func (s *Server) Close(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	}
-}
-
-// connState closes the oldest idle connection when there are too many.
-func (s *Server) connState(c net.Conn, st http.ConnState) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, x := range s.idle {
-		if x == c {
-			s.idle = append(s.idle[:i], s.idle[i+1:]...)
-			break
-		}
-	}
-	switch st {
-	case http.StateNew:
-		s.conns++
-	case http.StateIdle:
-		s.idle = append(s.idle, c)
-	case http.StateClosed, http.StateHijacked:
-		s.conns--
-	}
-	if s.conns > maxConnections && len(s.idle) > 0 {
-		_ = s.idle[0].Close()
 	}
 }
 
