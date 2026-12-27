@@ -1,6 +1,6 @@
 # Technology Decisions and Risks
 
-Status: Phase 1 specification. Versions checked on 27 December 2026 against Maven Central, Google Maven, the Go module proxy and the Android SDK repository.
+Status: approved on 27 December 2026. Versions checked on 27 December 2026 against Maven Central, Google Maven, the Go module proxy and the Android SDK repository.
 
 ## 1. Locked versions
 
@@ -22,7 +22,7 @@ Status: Phase 1 specification. Versions checked on 27 December 2026 against Mave
 |---|---|---|---|
 | Android Gradle Plugin | **9.5.3** | Built | Current stable |
 | Gradle | **9.9.4** | Built | Current stable |
-| JDK | **17** | Not run | As requested, and what AGP 9.5.3 targets. The Phase 1 trial used JDK 21 |
+| JDK | **21** | Built | Approved change from 17, for CI and local builds. Java and Kotlin bytecode target stays at 17 |
 | Kotlin and Compose compiler plugin | **2.3.21** | Built | Mature line that works with every library here. 2.5.0 is available but brand new |
 | Compose BOM | **2026.06.01** | Built | Newest BOM checked that accepts `compileSdk 36`. The 2026.09.00 BOM needs 37 |
 | Material 3 | **1.4.0**, from the BOM | Built | |
@@ -56,7 +56,7 @@ Phase 1 extracted all 97 references the Jellyfin classes make to Media3 or to th
 | 1.10.2 | 0 |
 | 1.11.2 | 0 |
 
-**Decision: 1.9.5.** It has the same minor version Jellyfin compiled against, plus bug fixes. Gradle raises Jellyfin's 1.9.0 dependency to 1.9.5. The table shows that 1.11.2 also links, but linking does not prove identical renderer behaviour. Move up when Jellyfin publishes a matching build.
+**Decision: 1.9.5.** It has the same minor version Jellyfin compiled against, plus bug fixes. Gradle raises Jellyfin's 1.9.0 dependency to 1.9.5. The table shows that 1.11.2 also links, but linking does not prove identical renderer behaviour. Move up when Jellyfin publishes a matching build. `scripts/check-media3-abi.sh` repeats the check in CI. It also counts class references, so its total is 155.
 
 ### D2. GPL consequence of the Jellyfin decoder: option A approved
 
@@ -77,7 +77,9 @@ Jellyfin publishes its decoder under **GPL-3.0**. This repository is MIT. MIT so
 - **`nowebtorrent` (chosen).** Removes the WebRTC stack. Cost: browser-based WebTorrent peers are unreachable; TCP and uTP peers are unaffected.
 - `-ldflags=-checklinkname=0`. Keeps WebRTC but turns off a linker safety check.
 
-`nosqlite` and `noboltdb` remove piece-completion databases, which would write to disk and are meaningless for a ring. The resulting engine is 13.4 MB for `arm64-v8a` and 14.5 MB for `x86_64`, uncompressed.
+The uTP library contains C++, which made `libgojni.so` need `libc++_shared.so`. gomobile does not package that file, and the app crashed at start on the emulator. The engine therefore links libc++ statically, and `build-engine.sh` rejects any library that Android does not provide.
+
+`nosqlite` and `noboltdb` remove piece-completion databases, which would write to disk and are meaningless for a ring. The resulting engine was 13.4 MB for `arm64-v8a` and 14.5 MB for `x86_64`, uncompressed, in Phase 1; static libc++ and the full engine add under 1 MB.
 
 ### D4. Whole-piece ring outside the Go heap
 

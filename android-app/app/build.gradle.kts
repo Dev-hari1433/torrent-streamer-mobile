@@ -1,0 +1,75 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+val engineAar = rootProject.layout.projectDirectory.file("engine/build/torrentengine.aar")
+
+android {
+    namespace = "io.github.devhari1433.torrentstreamer"
+    compileSdk = libs.versions.compileSdk.get().toInt()
+    ndkVersion = libs.versions.ndk.get()
+
+    defaultConfig {
+        applicationId = "io.github.devhari1433.torrentstreamer"
+        minSdk = libs.versions.minSdk.get().toInt()
+        targetSdk = libs.versions.compileSdk.get().toInt()
+        versionCode = 1
+        versionName = "0.1.0"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // For tests only. Milestone P3.5 adds the real signing key.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    // The build runs on JDK 21; the bytecode target stays at 17. Kotlin follows it.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+}
+
+val checkEngine by tasks.registering {
+    val aar = engineAar.asFile
+    doLast {
+        check(aar.exists()) { "Missing $aar. Run scripts/build-engine.sh first." }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkEngine) }
+
+dependencies {
+    implementation(files(engineAar))
+
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.activity.compose)
+    implementation(libs.core.ktx)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.navigation.compose)
+    implementation(libs.datastore.preferences)
+    implementation(libs.coroutines.android)
+    implementation(libs.serialization.json)
+
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.datasource.okhttp)
+    implementation(libs.media3.session)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.ffmpeg)
+    implementation(libs.okhttp)
+}
