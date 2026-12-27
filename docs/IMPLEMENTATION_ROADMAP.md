@@ -49,7 +49,7 @@ The AAR is produced at `android-app/engine/build/torrentengine.aar` and is never
 
 ### Engine build command
 
-Used in the Phase 1 trial with these targets, tags and NDK:
+`scripts/build-engine.sh` runs this with the pinned tools:
 
 ```bash
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
@@ -59,6 +59,8 @@ gomobile bind \
   -trimpath -ldflags="-s -w" \
   -o ../android-app/engine/build/torrentengine.aar ./torrentengine
 ```
+
+Two builds of one commit give identical libraries if the repository has the same path, even with an empty build cache. The path matters because gomobile writes it into the library's Go build information. Release builds therefore come from CI, where the path is fixed.
 
 ## 2. Phase 2: development
 
@@ -87,7 +89,7 @@ Go module, Gradle project, version catalogue, scripts, and `ci.yml` on `ubuntu-l
 - `check-16kb.sh` passes on the APK and **fails** on a deliberately misaligned library.
 - The trial app calls `BuildInfo()` through R8-minified code on an emulator.
 - The version set builds on JDK 21 with bytecode target 17.
-- Two clean builds of the same commit produce identical `libgojni.so` files, or the reason they cannot is documented.
+- Two clean builds of the same commit at the same path produce identical `libgojni.so` files.
 
 ### M1. Ring store
 
