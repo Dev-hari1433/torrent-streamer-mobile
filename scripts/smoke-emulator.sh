@@ -30,8 +30,14 @@ finish() {
     echo "--- the app's log" >&2
     grep -E "AndroidRuntime|DEBUG  |linker|ExoPlayer|TestRunner" "$out/logcat.txt" | grep -v s_gl | tail -80 >&2 || true
   fi
+  # The emulator saves its state on the way out, so its directory has to wait for it.
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
-  rm -rf "$work"
+  for pid in "${pids[@]}"; do
+    for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  # What the tests found is the result, whatever becomes of the temporary files.
+  rm -rf "$work" || true
   exit $status
 }
 trap finish EXIT
