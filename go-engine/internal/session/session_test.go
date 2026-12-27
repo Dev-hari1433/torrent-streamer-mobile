@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -236,19 +238,24 @@ func TestPlaysToTheEnd(t *testing.T) {
 // Every piece length works, and the swarm never makes the ring grow.
 func TestPieceLengths(t *testing.T) {
 	for _, tc := range []struct{ piece, size int64 }{{32 << 10, 80 * mib}, {16 * mib, 400 * mib}, {32 * mib, 640 * mib}} {
-		t.Run(fmt.Sprint(tc.piece), func(t *testing.T) {
-			testkit.CheckLeaks(t)
-			c := testkit.NewContent(t, "Film.mkv", tc.piece, 3, testkit.File{Size: tc.size})
-			h := openTest(t, c, testkit.Seed(t, c, testkit.Faults{}, testkit.Faults{}))
-			h.selectFile(0, plenty)
-			slots := h.info.SlotCount
-			h.read(0, int(min(2*tc.piece, 8*mib)))
-			h.read(tc.size/2, int(min(2*tc.piece, 8*mib)))
-			h.read(tc.size-1, 1)
-			if u := h.store.Usage(); u.Slots != slots || u.Used > slots {
-				t.Errorf("%+v", u)
-			}
-		})
+		for _, mode := range []ringstore.Mode{ringstore.ModeRAM, ringstore.ModeDisk} {
+			t.Run(fmt.Sprintf("%d_%s", tc.piece, mode), func(t *testing.T) {
+				testkit.CheckLeaks(t)
+				c := testkit.NewContent(t, "Film.mkv", tc.piece, 3, testkit.File{Size: tc.size})
+				h := openTest(t, c, testkit.Seed(t, c, testkit.Faults{}, testkit.Faults{}))
+				h.selectFile(0, ringstore.Memory{Force: mode})
+				slots := h.info.SlotCount
+				h.read(0, int(min(2*tc.piece, 8*mib)))
+				h.read(tc.size/2, int(min(2*tc.piece, 8*mib)))
+				h.read(tc.size-1, 1)
+				if u := h.store.Usage(); h.info.Mode != mode || u.Slots != slots || u.Used > slots {
+					t.Errorf("%s %+v", h.info.Mode, u)
+				}
+				if left, err := os.ReadDir(filepath.Join(h.cfg.CacheDir, "torrent_stream")); mode == ringstore.ModeDisk && (err != nil || len(left) > 0) {
+					t.Errorf("visible ring file: %v %v", left, err)
+				}
+			})
+		}
 	}
 }
 
@@ -564,7 +571,7 @@ func TestMemoryPressure(t *testing.T) {
 	h.read(200*mib, 30*mib)
 }
 
-func TestMagnetAndMetadataCache(t *testing.T) {
+func TestMagnet(t *testing.T) {
 	testkit.CheckLeaks(t)
 	c := film(t, 1*mib, 100*mib)
 	peers := testkit.Seed(t, c, testkit.Faults{})
@@ -581,40 +588,18 @@ func TestMagnetAndMetadataCache(t *testing.T) {
 		return s, rec
 	}
 	s, rec := open(0)
-	if _, err := s.ExportMetadata(); codeOf(err) != BadState {
-		t.Error(err)
-	}
 	if _, err := s.SelectFile(0, plenty, 0); codeOf(err) != BadState {
 		t.Error(err)
 	}
 	s.t.AddPeers(peers)
 	h := &harness{Session: s, t: t, rec: rec}
 	h.await(SelectingFile)
-	doc, err := s.ExportMetadata()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	s, rec = open(0)
-	other := film(t, 1*mib, 50*mib)
-	wrong, _ := newCacheDoc("x", other.MetaInfo.InfoBytes, nil, "", 0)
-	if _, err := s.SupplyMetadata(wrong); codeOf(err) != MetaMismatch {
-		t.Error(err)
-	}
-	if _, err := s.SupplyMetadata("nonsense"); codeOf(err) != BadInput {
-		t.Error(err)
-	}
-	if ok, err := s.SupplyMetadata(doc); !ok || err != nil {
-		t.Error(ok, err)
-	}
-	h = &harness{Session: s, t: t, rec: rec}
-	h.await(SelectingFile)
 	h.eventually(time.Second, func() bool { return len(rec.all("METADATA_READY")) == 1 }, "no metadata event")
-	if m := rec.all("METADATA_READY")[0].(map[string]any); m["fromCache"] != true || m["pieceCount"] != 100 {
+	if m := rec.all("METADATA_READY")[0].(map[string]any); m["pieceCount"] != 100 {
 		t.Errorf("%v", m)
 	}
-	if ok, err := s.SupplyMetadata(doc); ok || err != nil {
-		t.Error(ok, err)
+	if err := s.Stop(5 * time.Second); err != nil {
+		t.Error(err)
 	}
 
 	s, rec = open(100 * time.Millisecond)

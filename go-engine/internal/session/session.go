@@ -67,14 +67,13 @@ type Session struct {
 
 	ops sync.Mutex // serialises SelectFile, network and memory changes, and teardown
 
-	mu        sync.Mutex // guards the fields below; a leaf lock
-	files     []FileInfo
-	fromCache bool
-	net       Network
-	pressure  int
-	boost     bool
-	allowed   chan struct{} // closed while downloading is allowed
-	stream    *stream
+	mu       sync.Mutex // guards the fields below; a leaf lock
+	files    []FileInfo
+	net      Network
+	pressure int
+	boost    bool
+	allowed  chan struct{} // closed while downloading is allowed
+	stream   *stream
 
 	stopOnce sync.Once
 	stopped  chan struct{}
@@ -231,7 +230,6 @@ func (s *Session) onInfo() {
 	list, truncated := listed(files)
 	s.mu.Lock()
 	s.files = files
-	fromCache := s.fromCache
 	s.mu.Unlock()
 
 	if !s.state.to(SelectingFile, "METADATA") {
@@ -240,7 +238,7 @@ func (s *Session) onInfo() {
 	s.cfg.Emit("METADATA_READY", map[string]any{
 		"infohash": s.infohash, "name": info.BestName(), "totalBytes": info.TotalLength(),
 		"pieceLength": info.PieceLength, "pieceCount": info.NumPieces(),
-		"private": private, "fromCache": fromCache,
+		"private":            private,
 		"suggestedFileIndex": suggested, "needsPicker": picker,
 		"files": list, "truncated": truncated,
 	})
@@ -253,50 +251,6 @@ func (s *Session) onInfo() {
 func (s *Session) fail(c Code) {
 	s.cfg.Emit("ERROR", map[string]any{"code": c, "fatal": true})
 	s.beginStop(string(c))
-}
-
-// SupplyMetadata offers a cache document. It returns false if metadata is already known.
-func (s *Session) SupplyMetadata(doc string) (bool, error) {
-	info, trackers, err := parseCacheDoc(doc)
-	if err != nil {
-		return false, Errorf(BadInput, "cache document: %v", err)
-	}
-	if s.State() != ResolvingMeta || s.t.Info() != nil {
-		return false, nil
-	}
-	s.mu.Lock()
-	s.fromCache = true
-	s.mu.Unlock()
-	if err := s.t.SetInfoBytes(info); err != nil {
-		s.mu.Lock()
-		s.fromCache = false
-		s.mu.Unlock()
-		return false, Errorf(MetaMismatch, "%v", err)
-	}
-	if !isPrivate(s.t.Info()) && len(trackers) > 0 {
-		s.t.AddTrackers([][]string{trackers})
-	}
-	return true, nil
-}
-
-// ExportMetadata returns the cache document.
-func (s *Session) ExportMetadata() (string, error) {
-	info := s.t.Info()
-	if info == nil {
-		return "", Errorf(BadState, "metadata is not known yet")
-	}
-	if isPrivate(info) {
-		return "", Errorf(BadState, "private torrents are not cached")
-	}
-	mi := s.t.Metainfo()
-	doc, err := newCacheDoc(s.infohash, mi.InfoBytes, flatten(mi.UpvertedAnnounceList()), info.BestName(), info.TotalLength())
-	if err != nil {
-		return "", Errorf(Internal, "%v", err)
-	}
-	if len(doc) > maxCacheDocument {
-		return "", Errorf(MetaTooLarge, "document of %d bytes", len(doc))
-	}
-	return doc, nil
 }
 
 func (s *Session) peerLimit() int {

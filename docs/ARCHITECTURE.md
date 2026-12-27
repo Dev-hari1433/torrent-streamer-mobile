@@ -49,7 +49,6 @@ flowchart LR
     SCH -->|piece priorities| TOR
     TOR <-->|verified pieces| RING
     TOR <-->|TCP, uTP, DHT, PEX, LSD, trackers| SWARM[(BitTorrent swarm)]
-    CTRL -.->|optional, metadata only| UP[(Upstash Redis)]
 ```
 
 Everything runs in **one process**. The Go engine is owned by `PlaybackService`, not by an Activity, so rotation or closing the player screen does not affect it. A separate `:engine` process was rejected: it would need its own foreground service and add IPC, while Android would still account the memory to the app.
@@ -61,20 +60,13 @@ sequenceDiagram
     autonumber
     participant UI as Compose UI
     participant K as EngineController
-    participant U as Upstash (optional)
     participant G as Go engine
     participant R as Ring store
     participant H as HTTP server
     participant X as ExoPlayer
     UI->>K: open(magnet)
-    par cache lookup, 800 ms budget
-        K->>U: GET meta:infohash
-    and swarm bootstrap starts at once
-        K->>G: OpenMagnet
-        G->>G: DHT + PEX + LSD + trackers
-    end
-    U-->>K: info bytes and trackers, or a miss
-    K->>G: SupplyMetadata (checked against infohash)
+    K->>G: OpenMagnet
+    G->>G: DHT + PEX + LSD + trackers
     G-->>K: METADATA_READY with file list
     K->>G: SelectFile(index, memory policy)
     G->>R: allocate slots
@@ -93,7 +85,7 @@ sequenceDiagram
     end
 ```
 
-The cache lookup never delays the swarm. Whichever produces valid metadata first wins, and the info dictionary is accepted only if its hash equals the infohash.
+Metadata comes from the swarm or a `.torrent` file. The info dictionary is accepted only if its hash equals the infohash.
 
 ## 4. Component responsibilities
 
@@ -277,7 +269,7 @@ If the player asks for metadata outside those ranges, its own Range request move
 
 **Peer limits.** Wi-Fi or Ethernet: 100 connections, up to 120 while the player is stalled. Metered or cellular: 45. On memory pressure: 25.
 
-**Bootstrap.** DHT, PEX, trackers and LSD start together. Trackers come from the magnet, then the cache, then a bundled list of at most 20 entries that the user can edit. Private torrents use only their own trackers, with DHT, PEX and LSD off. Web seeds and the `xs` and `as` sources of a magnet are not used.
+**Bootstrap.** DHT, PEX, trackers and LSD start together. Trackers come from the magnet, then a bundled list of at most 20 entries that the user can edit. Private torrents use only their own trackers, with DHT, PEX and LSD off. Web seeds and the `xs` and `as` sources of a magnet are not used.
 
 ## 7. Seeking and cancellation
 
@@ -421,4 +413,3 @@ The loopback server is unaffected, so the player keeps its connection and only w
 - File names from torrents are display text only and never become file paths.
 - Magnet links, infohashes and titles are never logged in release builds. Android backup is off for the app.
 - BitTorrent exposes the user's IP address to peers. The first-run screen says this plainly.
-- With the optional cache enabled, infohashes leave the device. It is off unless configured (CONTRACTS section 4).

@@ -7,7 +7,6 @@ Four boundaries are specified here:
 1. Go to Kotlin, through `gomobile`
 2. ExoPlayer to Go, over loopback HTTP
 3. Telemetry and event JSON
-4. The optional Upstash metadata cache
 
 ## 1. Go and Kotlin API
 
@@ -55,13 +54,6 @@ type Engine struct{ /* unexported */ }
 // E_BUSY if a session is already active.
 func (e *Engine) OpenMagnet(uri string) (string, error)
 func (e *Engine) OpenTorrentFile(torrent []byte) (string, error)
-
-// SupplyMetadata offers cached metadata (section 4). It is checked against the infohash.
-// Returns false, without an error, if metadata had already arrived.
-func (e *Engine) SupplyMetadata(sessionID string, metaJSON string) (bool, error)
-
-// ExportMetadata returns the cache document for this session once metadata is known.
-func (e *Engine) ExportMetadata(sessionID string) (string, error)
 
 // SelectFile allocates the ring and starts prebuffering. Returns StreamInfo JSON.
 // Calling it again in the same session replaces the current stream.
@@ -202,7 +194,6 @@ gomobile turns a Go `error` into a Java exception carrying only its message. Eve
 | `E_NO_SESSION` | Unknown or finished session | No |
 | `E_BAD_STATE` | Call not valid in this state | No |
 | `E_META_TIMEOUT` | No metadata within 60 seconds | Yes |
-| `E_META_MISMATCH` | Supplied metadata does not match the infohash | Ignore the cache entry |
 | `E_META_TOO_LARGE` | Info dictionary over 16 MiB | No |
 | `E_NO_VIDEO` | No playable file | No |
 | `E_PIECE_TOO_LARGE` | Fewer than five pieces fit | No |
@@ -338,7 +329,6 @@ States: `IDLE`, `RESOLVING_META`, `SELECTING_FILE`, `PREBUFFERING`, `STREAMING`,
   "pieceLength": 16777216,
   "pieceCount": 2560,
   "private": false,
-  "fromCache": false,
   "suggestedFileIndex": 0,
   "needsPicker": true,
   "files": [
@@ -392,56 +382,3 @@ Sent every `telemetryIntervalMs` while a session is active.
 | `pieceMap` | One character per piece in the window, at most 256; larger windows are averaged into 256 groups |
 
 Piece map characters: `V` verified, `P` playhead, `F` partly downloaded, `W` wanted, `.` not wanted.
-
-## 4. Optional Upstash metadata cache
-
-### 4.1 Activation
-
-`UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are read from `local.properties` into `BuildConfig`. When both are present, Settings shows a toggle for the cache. If either is empty, a no-op implementation is used and no request is ever made. The app must behave identically apart from metadata speed. Kotlin owns this client; Go never contacts Upstash.
-
-### 4.2 Calls
-
-```http
-POST {UPSTASH_REDIS_REST_URL}
-Authorization: Bearer {token}
-Content-Type: application/json
-
-["GET", "meta:<infohash>"]
-["SETEX", "meta:<infohash>", 2592000, "<document as a JSON string>"]
-```
-
-Success is `{"result": ...}`, where a miss is `null`. Failure is `{"error": "..."}`. Commands go in the body, not the URL path, so infohashes stay out of proxy and access logs.
-
-| Rule | Value |
-|---|---|
-| Read limit | 800 ms in total, no retry. The swarm lookup is already running |
-| Write | Once, after `STREAMING` begins, if the entry was missing. Failure is ignored |
-| Expiry | 30 days |
-| Maximum document | 512 KiB. Larger ones are not cached |
-| Private torrents | Never read or written |
-
-### 4.3 Document
-
-```json
-{
-  "v": 1,
-  "infohash": "<40 hex>",
-  "infoB64": "<base64 of the exact bencoded info dictionary>",
-  "trackers": ["udp://tracker.example:1337/announce"],
-  "name": "Film",
-  "totalBytes": 80530636800,
-  "savedAt": 1798374000
-}
-```
-
-The original bytes are stored because the infohash is computed over them; a rebuilt file list could not be verified. An 80 GB torrent with 16 MiB pieces needs about 100 KB of hashes, or roughly 135 KB in base64. Video bytes, peer addresses and playback positions are never stored.
-
-### 4.4 Security boundary
-
-| Point | Consequence |
-|---|---|
-| Anything in `BuildConfig` can be extracted from the APK | A build carrying a write token must stay personal. Public builds ship without keys |
-| The token can read, overwrite and delete the whole database | Use a database that holds nothing else |
-| `infoB64` is untrusted | It is accepted only if its hash equals the infohash. `name` and `totalBytes` are informational and never used by the engine |
-| `trackers` cannot be verified | At most 20 are used, only `udp`, `http` and `https`, never loopback or private addresses |
-| Keys reveal which torrents were opened, and when | This conflicts with "zero trace", so the setting explains it and the cache stays off by default |

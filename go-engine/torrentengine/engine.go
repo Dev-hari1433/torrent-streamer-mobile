@@ -254,27 +254,6 @@ func (e *Engine) find(id string) (*session.Session, error) {
 	}
 }
 
-// SupplyMetadata offers cached metadata, which is checked against the infohash. It
-// returns false without an error if metadata had already arrived.
-func (e *Engine) SupplyMetadata(sessionID string, metaJSON string) (used bool, err error) {
-	defer guard(&err)
-	s, err := e.find(sessionID)
-	if err != nil {
-		return false, err
-	}
-	return s.SupplyMetadata(metaJSON)
-}
-
-// ExportMetadata returns the cache document once metadata is known.
-func (e *Engine) ExportMetadata(sessionID string) (doc string, err error) {
-	defer guard(&err)
-	s, err := e.find(sessionID)
-	if err != nil {
-		return "", err
-	}
-	return s.ExportMetadata()
-}
-
 func parsePolicy(raw string) (mem ringstore.Memory, freeDisk int64, err error) {
 	var p memoryPolicy
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {

@@ -203,10 +203,6 @@ Likelihood **Medium**, impact **High**. Rules S1 to S9 in ARCHITECTURE section 5
 
 Likelihood **Medium**, impact **High**. App stores may review torrent apps strictly, and Google Play policy for this category was not researched in Phase 1. The app contains no search, catalogue or links. Users see that BitTorrent reveals their IP address and that they are responsible for having rights to the content. GitHub Releases is the assumed channel until you choose otherwise.
 
-### R10. Metadata cache exposes credentials or history
-
-Likelihood **Medium** if misused, impact **Medium**. See CONTRACTS section 4.4. CI fails a public release build that contains Upstash values.
-
 ## 4. Sources
 
 - `anacrolix/torrent` v1.66.2 source and changelog, read from the Go module proxy
@@ -218,4 +214,3 @@ Likelihood **Medium** if misused, impact **Medium**. See CONTRACTS section 4.4. 
 - [Media3 background playback](https://developer.android.com/media/media3/session/background-playback)
 - [16 KB page sizes](https://developer.android.com/guide/practices/page-sizes)
 - [Media3 issue 3486](https://github.com/androidx/media/issues/3486): Dolby Vision profile 7
-- [Upstash REST API](https://upstash.com/docs/redis/features/restapi)
