@@ -92,7 +92,9 @@ sh 'settings put secure immersive_mode_confirmations confirmed'
 echo '--- screens and playback'
 sh "am instrument -w -r -e film '${magnet[Film]}' -e show '${magnet[Show]}' $app.e2e/androidx.test.runner.AndroidJUnitRunner" \
   | tee "$out/instrumentation.txt" | grep -E '^(INSTRUMENTATION_STATUS: (test|stack)=|INSTRUMENTATION_(RESULT|CODE)|OK|FAILURES|Tests run)|AssertionError|StreamingTest\.kt' || true
-grep -q '^OK (4 tests)' "$out/instrumentation.txt"
+# The checks below run anyway, to report everything in one go.
+screens=0
+grep -q '^OK (4 tests)' "$out/instrumentation.txt" || screens=1
 
 echo '--- nothing is left behind'
 "$adb" root >/dev/null
@@ -134,4 +136,6 @@ files=$(sh "find $data /sdcard/Android/data/$app -type f -size +1024k 2>/dev/nul
 [ -z "$files" ] || { echo "error: large files are left: $files" >&2; exit 1; }
 "$adb" logcat -d >"$out/logcat.txt"
 if grep -iE 'bearer [a-z0-9]' "$out/logcat.txt"; then echo 'error: the token is in the log' >&2; exit 1; fi
+echo 'the checks from this side pass'
+[ $screens = 0 ] || { echo 'error: the tests of the screens failed, see above' >&2; exit 1; }
 echo PASS

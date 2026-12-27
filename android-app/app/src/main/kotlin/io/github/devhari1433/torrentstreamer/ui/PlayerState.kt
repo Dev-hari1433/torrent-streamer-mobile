@@ -16,6 +16,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import io.github.devhari1433.torrentstreamer.playback.AUDIO_STEREO_TRUEHD
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -116,6 +117,7 @@ private val AUDIO_CODECS = mapOf(
     "audio/eac3" to "Dolby Digital Plus",
     "audio/eac3-joc" to "Dolby Digital Plus Atmos",
     "audio/true-hd" to "Dolby TrueHD",
+    AUDIO_STEREO_TRUEHD to "Dolby TrueHD",
     "audio/vnd.dts" to "DTS",
     "audio/vnd.dts.hd" to "DTS-HD",
     "audio/vnd.dts.hd;profile=lbr" to "DTS Express",

@@ -83,6 +83,12 @@ class StreamingTest {
             menu("Audio", By.textContains(track))
             assertAdvances("sound track $track")
         }
+        // Choosing this one would hang the player.
+        onControls { device.findObject(By.descStartsWith("Audio"))?.click() }
+        val stereo = find(By.textStartsWith("Track-Stereo-TrueHD")).text
+        assertTrue(stereo, stereo.endsWith("(not supported)"))
+        device.pressBack()
+
         menu("Subtitles", By.textContains("Film.en.srt"))
         assertAdvances("external subtitles")
         Thread.sleep(2_000)

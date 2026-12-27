@@ -46,9 +46,23 @@ fun baseLayerOf(format: Format): Format {
         .build()
 }
 
-/** Presents profile 7 tracks as HEVC if [canDecode] says that the phone cannot play them. */
+/** A type that no decoder claims, so that the track counts as not supported. */
+internal const val AUDIO_STEREO_TRUEHD = "audio/x-true-hd-stereo"
+
+/** The format to play a track as. [canDecode] says if the phone itself has a decoder. */
 @OptIn(UnstableApi::class)
-class BaseLayerExtractorsFactory(
+fun fixFormat(format: Format, canDecode: (Format) -> Boolean): Format = when {
+    dolbyVisionProfile(format) == 7 && !canDecode(format) -> baseLayerOf(format)
+    // Media3's FFmpeg decoder fails on every packet of such a track, and playback hangs:
+    // https://github.com/androidx/media/issues/1843
+    format.sampleMimeType == MimeTypes.AUDIO_TRUEHD && format.channelCount in 1..2 && !canDecode(format) ->
+        format.buildUpon().setSampleMimeType(AUDIO_STEREO_TRUEHD).build()
+    else -> format
+}
+
+/** Applies [fixFormat] to the tracks of all files. */
+@OptIn(UnstableApi::class)
+class FixingExtractorsFactory(
     delegate: ExtractorsFactory,
     private val canDecode: (Format) -> Boolean,
 ) : ForwardingExtractorsFactory(delegate) {
@@ -61,11 +75,11 @@ class BaseLayerExtractorsFactory(
     ): Array<Extractor> = wrap(super.createExtractors(uri, responseHeaders))
 
     private fun wrap(extractors: Array<Extractor>): Array<Extractor> =
-        extractors.map { BaseLayerExtractor(it, canDecode) }.toTypedArray()
+        extractors.map { FixingExtractor(it, canDecode) }.toTypedArray()
 }
 
 @OptIn(UnstableApi::class)
-private class BaseLayerExtractor(
+private class FixingExtractor(
     delegate: Extractor,
     private val canDecode: (Format) -> Boolean,
 ) : ForwardingExtractor(delegate) {
@@ -74,17 +88,9 @@ private class BaseLayerExtractor(
 
         // Extractors may ask for the same track twice and expect the same object.
         override fun track(id: Int, type: Int): TrackOutput = tracks.getOrPut(id) {
-            val track = super.track(id, type)
-            if (type == C.TRACK_TYPE_VIDEO) BaseLayerTrack(track, canDecode) else track
+            object : ForwardingTrackOutput(super.track(id, type)) {
+                override fun format(format: Format) = super.format(fixFormat(format, canDecode))
+            }
         }
     })
-}
-
-@OptIn(UnstableApi::class)
-internal class BaseLayerTrack(
-    output: TrackOutput,
-    private val canDecode: (Format) -> Boolean,
-) : ForwardingTrackOutput(output) {
-    override fun format(format: Format) =
-        super.format(if (dolbyVisionProfile(format) == 7 && !canDecode(format)) baseLayerOf(format) else format)
 }

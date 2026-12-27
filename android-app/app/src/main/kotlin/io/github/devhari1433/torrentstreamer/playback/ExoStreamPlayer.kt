@@ -44,7 +44,7 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
             // External subtitles are loaded only when the user selects them.
             DefaultMediaSourceFactory(
                 http,
-                BaseLayerExtractorsFactory(DefaultExtractorsFactory()) { canDecodeDolbyVision(context, it) },
+                FixingExtractorsFactory(DefaultExtractorsFactory()) { phoneCanDecode(context, it) },
             ).setLoadErrorHandlingPolicy(StreamRetryPolicy(isStreaming)),
         )
         // The engine holds the real buffer.
@@ -160,8 +160,8 @@ class StreamRetryPolicy(private val isStreaming: () -> Boolean) : DefaultLoadErr
 }
 
 @OptIn(UnstableApi::class)
-private fun canDecodeDolbyVision(context: Context, format: Format): Boolean = try {
-    MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
+private fun phoneCanDecode(context: Context, format: Format): Boolean = try {
+    MediaCodecUtil.getDecoderInfos(format.sampleMimeType!!, false, false)
         .any { it.isFormatSupported(context, format) }
 } catch (_: MediaCodecUtil.DecoderQueryException) {
     false

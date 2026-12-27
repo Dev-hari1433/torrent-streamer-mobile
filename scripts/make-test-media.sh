@@ -23,12 +23,12 @@ subtitles 240 'External subtitle' >"$out/Film/Film.en.srt"
 subtitles 240 'Embedded subtitle' >"$work/embedded.srt"
 
 # 240 s at about 6 Mbit/s, so that the file is larger than the 64 MiB ring. One track for
-# each sound format that needs FFmpeg.
+# each sound format that needs FFmpeg, and one that Media3 cannot decode.
 ff -f lavfi -i "$(card 640x360 240)" -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=240' -i "$work/embedded.srt" \
-  -map 0 -map 1 -map 1 -map 1 -map 1 -map 2 -c:v libx264 -preset ultrafast -b:v 6M -minrate 6M -maxrate 6M -bufsize 6M \
-  -x264-params nal-hrd=cbr:force-cfr=1 -g 48 -ac 2 \
-  -c:a:0 ac3 -c:a:1 eac3 -c:a:2 dca -c:a:3 truehd -strict -2 -c:s srt \
-  -metadata:s:a:0 title=Track-AC3 -metadata:s:a:1 title=Track-EAC3 -metadata:s:a:2 title=Track-DTS -metadata:s:a:3 title=Track-TrueHD \
+  -map 0 -map 1 -map 1 -map 1 -map 1 -map 1 -map 2 -c:v libx264 -preset ultrafast -b:v 6M -minrate 6M -maxrate 6M -bufsize 6M \
+  -x264-params nal-hrd=cbr:force-cfr=1 -g 48 -ac 2 -ac:a:3 6 \
+  -c:a:0 ac3 -c:a:1 eac3 -c:a:2 dca -c:a:3 truehd -c:a:4 truehd -strict -2 -c:s srt \
+  -metadata:s:a:0 title=Track-AC3 -metadata:s:a:1 title=Track-EAC3 -metadata:s:a:2 title=Track-DTS -metadata:s:a:3 title=Track-TrueHD -metadata:s:a:4 title=Track-Stereo-TrueHD \
   -metadata:s:s:0 title=Embedded "$out/Film/Film.mkv"
 
 ff -f lavfi -i "$(card 640x360 30)" -f lavfi -i 'sine=frequency=660:sample_rate=48000:duration=30' \

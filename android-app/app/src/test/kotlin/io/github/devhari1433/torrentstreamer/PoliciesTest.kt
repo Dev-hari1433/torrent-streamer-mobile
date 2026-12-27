@@ -6,18 +6,17 @@ import android.content.ComponentCallbacks2
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
-import androidx.media3.extractor.DiscardingTrackOutput
-import androidx.media3.extractor.ForwardingTrackOutput
 import io.github.devhari1433.torrentstreamer.data.DEFAULT_TRACKERS
 import io.github.devhari1433.torrentstreamer.data.MAX_TRACKERS
 import io.github.devhari1433.torrentstreamer.data.parseTrackers
-import io.github.devhari1433.torrentstreamer.playback.BaseLayerTrack
+import io.github.devhari1433.torrentstreamer.playback.AUDIO_STEREO_TRUEHD
 import io.github.devhari1433.torrentstreamer.playback.ConnectionTracker
 import io.github.devhari1433.torrentstreamer.playback.MemoryReading
 import io.github.devhari1433.torrentstreamer.playback.PressurePolicy
 import io.github.devhari1433.torrentstreamer.playback.ProcessExit
 import io.github.devhari1433.torrentstreamer.playback.StreamRetryPolicy
 import io.github.devhari1433.torrentstreamer.playback.dolbyVisionProfile
+import io.github.devhari1433.torrentstreamer.playback.fixFormat
 import io.github.devhari1433.torrentstreamer.playback.nextEpisode
 import io.github.devhari1433.torrentstreamer.playback.subtitleMimeType
 import io.github.devhari1433.torrentstreamer.playback.wasKilledForMemory
@@ -122,14 +121,7 @@ class PoliciesTest {
     private val profile7 = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvhe.07.06")
         .setWidth(3840).setHeight(2160).setInitializationData(listOf(byteArrayOf(1, 2))).build()
 
-    private fun shownAs(format: Format, canDecode: Boolean): Format {
-        var out: Format? = null
-        val track = object : ForwardingTrackOutput(DiscardingTrackOutput()) {
-            override fun format(format: Format) { out = format }
-        }
-        BaseLayerTrack(track) { canDecode }.format(format)
-        return out!!
-    }
+    private fun shownAs(format: Format, canDecode: Boolean): Format = fixFormat(format) { canDecode }
 
     @Test
     fun `profile 7 plays as HDR10 only without a Dolby Vision decoder`() {
@@ -141,6 +133,16 @@ class PoliciesTest {
         assertEquals(10, base.colorInfo!!.lumaBitdepth)
         assertEquals(3840, base.width)
         assertTrue(base.initializationData.single().contentEquals(byteArrayOf(1, 2)))
+    }
+
+    @Test
+    fun `stereo TrueHD counts as unsupported, as FFmpeg hangs on it`() {
+        fun trueHd(channels: Int) =
+            Format.Builder().setSampleMimeType(MimeTypes.AUDIO_TRUEHD).setChannelCount(channels).build()
+        assertEquals(AUDIO_STEREO_TRUEHD, shownAs(trueHd(2), canDecode = false).sampleMimeType)
+        assertEquals(trueHd(2), shownAs(trueHd(2), canDecode = true))
+        assertEquals(trueHd(6), shownAs(trueHd(6), canDecode = false))
+        assertEquals(trueHd(8), shownAs(trueHd(8), canDecode = false))
     }
 
     @Test

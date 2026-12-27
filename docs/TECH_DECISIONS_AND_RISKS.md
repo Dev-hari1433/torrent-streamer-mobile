@@ -152,6 +152,7 @@ Remove the wrapper once Media3 1.12 or later is adopted.
 
 **Audio.** The Jellyfin library contains AC3, E-AC3, TrueHD, MLP and DTS (`dca`) decoders **[verified in the binary]**. `EXTENSION_RENDERER_MODE_ON` prefers the phone's decoder and falls back to FFmpeg.
 
+- **Two-channel TrueHD does not decode**, a known Media3 bug ([issue 1843](https://github.com/androidx/media/issues/1843)); 5.1 and 7.1 do. The app shows such tracks as not supported and plays another one.
 - Atmos and DTS:X object data is lost; the channel bed plays.
 - TrueHD can cost noticeable CPU. If the file has an AC3 or E-AC3 companion track, it is offered under "Audio".
 - Whether multichannel output reaches a phone's speakers correctly needs device testing.
