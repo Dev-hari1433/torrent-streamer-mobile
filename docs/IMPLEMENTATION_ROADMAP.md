@@ -4,7 +4,7 @@ Status: approved on 27 December 2026. Phase 2 is delivered in two batches: M0 to
 
 ## 1. Repository layout
 
-The milestone that creates each part is in brackets. M0 to M4 exist; the rest is planned.
+The milestone that creates each part is in brackets. Everything exists except the P3 parts.
 
 ```text
 /
@@ -23,22 +23,23 @@ The milestone that creates each part is in brackets. M0 to M4 exist; the rest is
 │   │   ├── session/                    State machine, metadata, file selection, teardown [M2]
 │   │   ├── streamserver/               HTTP Range server [M3]
 │   │   └── telemetry/                  Rates, snapshots, piece map [M4]
-│   └── testkit/                        Loopback swarm, fault injection, leak checks [M1]
+│   └── testkit/                        Loopback swarm, fault injection, leak checks, and seed, a small sharer [M1, M9]
 ├── android-app/
 │   ├── settings.gradle.kts, build.gradle.kts, gradle.properties, gradlew   [M0]
 │   ├── gradle/                         libs.versions.toml, wrapper, verification metadata [M0]
 │   ├── engine/                         Receives torrentengine.aar in build/ [M0]
+│   ├── e2e/                            Drives the finished APK on a device, from its own process [M9]
 │   └── app/src/
 │       ├── main/
 │       │   ├── kotlin/                 Subpackages: engine, playback, data, ui [M5 to M7]
 │       │   └── res/                    Network security config, strings, icons [M5]
-│       ├── test/                       JVM tests with a fake engine [M5]
-│       └── androidTest/                Device tests [M5]
+│       └── test/                       JVM tests with a fake engine [M5]
 ├── scripts/
 │   ├── build-engine.sh                 gomobile bind with pinned flags [M0]
 │   ├── check-16kb.sh                   ELF and ZIP alignment of every .so [M0]
 │   ├── test-check-16kb.sh              Proves that check-16kb.sh catches bad libraries [M0]
-│   ├── smoke-emulator.sh               Starts the APK on a 16 KB emulator [M0]
+│   ├── smoke-emulator.sh               Streams to the release APK on a 16 KB emulator [M0, M9]
+│   ├── make-test-media.sh              Videos for that, with add_dolby_vision_box.py [M9]
 │   ├── check-needed-libs.sh            No native library depends on a missing one [M9]
 │   └── check-media3-abi.sh             Decision D1 link check, with media3_abi.py [M0]
 └── .github/workflows/
@@ -158,6 +159,7 @@ The optional Upstash metadata cache was removed on 27 December 2026, before it w
 
 ### M9. Integration
 
+- CI streams generated videos to the release APK on a 16 KB emulator: all four FFmpeg sound formats, subtitles, seeks, rotation, background play, Dolby Vision profiles 7 and 5, a switch to mobile data, swipe-away and a crash.
 - Legally shareable test torrents play from paste to picture on two physical phones and a 16 KB emulator.
 - No open defect that loses playback, leaks storage or crashes.
 
@@ -239,7 +241,7 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 
 - [x] Media3 **1.9.5**, not 1.11.2, to match Jellyfin 1.9.0+1 (D1).
 - [x] Go **1.26.12** exactly.
-- [x] OkHttp, Compose, Lifecycle, Navigation and Core held below their newest releases by `compileSdk 36`.
+- [x] Compose, Lifecycle and Core held below their newest releases by `compileSdk 36`.
 - [x] JDK 21 for builds, with bytecode target 17.
 
 **Approved defaults**

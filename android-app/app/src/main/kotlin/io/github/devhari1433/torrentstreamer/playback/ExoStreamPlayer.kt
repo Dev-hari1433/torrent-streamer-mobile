@@ -1,0 +1,191 @@
+package io.github.devhari1433.torrentstreamer.playback
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+import androidx.media3.extractor.DefaultExtractorsFactory
+import io.github.devhari1433.torrentstreamer.engine.StreamInfo
+
+/** ExoPlayer, set up for a loopback stream that can be slow but is not broken. */
+@OptIn(UnstableApi::class)
+class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlayer, Player.Listener {
+    // The token is a header, so it does not appear in URLs or logs.
+    private val http = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
+        .setReadTimeoutMs(READ_TIMEOUT_MS)
+
+    val exo: ExoPlayer = ExoPlayer.Builder(context)
+        .setRenderersFactory(
+            // The phone's decoders come first, then FFmpeg for AC3, E-AC3, DTS and TrueHD.
+            DefaultRenderersFactory(context)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true),
+        )
+        .setMediaSourceFactory(
+            // External subtitles are loaded only when the user selects them.
+            DefaultMediaSourceFactory(
+                http,
+                BaseLayerExtractorsFactory(DefaultExtractorsFactory()) { canDecodeDolbyVision(context, it) },
+            ).setLoadErrorHandlingPolicy(StreamRetryPolicy(isStreaming)),
+        )
+        // The engine holds the real buffer.
+        .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes(BUFFER_BYTES).build())
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            /* handleAudioFocus = */ true,
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setSeekBackIncrementMs(SEEK_STEP_MS)
+        .setSeekForwardIncrementMs(SEEK_STEP_MS)
+        // A quiet swarm is not an error. The screen offers to stop.
+        .setStuckBufferingDetectionTimeoutMs(Int.MAX_VALUE)
+        .build()
+
+    override var listener: StreamPlayer.Listener? = null
+    override val positionMs get() = exo.currentPosition
+    override val durationMs get() = exo.duration.coerceAtLeast(0)
+    override var playWhenReady by exo::playWhenReady
+
+    init {
+        exo.addListener(this)
+    }
+
+    override fun load(stream: StreamInfo, title: String, positionMs: Long) {
+        http.setDefaultRequestProperties(mapOf("Authorization" to "Bearer ${stream.authToken}"))
+        val subtitles = stream.subtitles.map {
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(it.url))
+                .setMimeType(subtitleMimeType(it.name))
+                .setLanguage(it.language.ifEmpty { null })
+                .setLabel(it.name.substringAfterLast('/'))
+                .build()
+        }
+        val item = MediaItem.Builder()
+            .setUri(stream.url)
+            .setSubtitleConfigurations(subtitles)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+            .build()
+        exo.playWhenReady = false
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides().build()
+        exo.setMediaItem(item, positionMs)
+        exo.prepare()
+    }
+
+    override fun clear() {
+        exo.playWhenReady = false
+        exo.stop()
+        exo.clearMediaItems()
+    }
+
+    fun release() {
+        listener = null
+        exo.release()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        listener?.onPlayWhenReadyChanged(playWhenReady)
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_READY) {
+            listener?.onEndedChanged(playbackState == Player.STATE_ENDED)
+        }
+    }
+
+    override fun onTracksChanged(tracks: Tracks) {
+        if (tracks.isEmpty) return
+        if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) {
+            val format = tracks.groups.first { it.type == C.TRACK_TYPE_VIDEO }.getTrackFormat(0)
+            listener?.onFailed(videoFailure(format), codecName(format))
+        } else if (tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO, true)) {
+            listener?.onUnsupportedAudio()
+        }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        val format = (error as? ExoPlaybackException)?.rendererFormat
+        when {
+            format != null && MimeTypes.isVideo(format.sampleMimeType) ->
+                listener?.onFailed(videoFailure(format), codecName(format))
+            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+                listener?.onFailed(FailureReason.UNSUPPORTED_FILE, null)
+            else -> listener?.onFailed(FailureReason.PLAYBACK, null)
+        }
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 5_000
+        const val READ_TIMEOUT_MS = 60_000
+        const val BUFFER_BYTES = 32 shl 20
+        const val SEEK_STEP_MS = 10_000L
+    }
+}
+
+/** Retries for as long as the engine works on the stream, and otherwise as usual. */
+@OptIn(UnstableApi::class)
+class StreamRetryPolicy(private val isStreaming: () -> Boolean) : DefaultLoadErrorHandlingPolicy() {
+    override fun getMinimumLoadableRetryCount(dataType: Int) =
+        if (isStreaming()) Int.MAX_VALUE else super.getMinimumLoadableRetryCount(dataType)
+
+    override fun getRetryDelayMsFor(info: LoadErrorInfo) =
+        delayMs(super.getRetryDelayMsFor(info), info.errorCount)
+
+    /** Files that are broken stay broken, which [usualMs] says with [C.TIME_UNSET]. */
+    internal fun delayMs(usualMs: Long, errorCount: Int): Long =
+        if (usualMs == C.TIME_UNSET || !isStreaming()) usualMs
+        else (500L shl (errorCount - 1).coerceIn(0, 4)).coerceAtMost(5_000)
+}
+
+@OptIn(UnstableApi::class)
+private fun canDecodeDolbyVision(context: Context, format: Format): Boolean = try {
+    MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
+        .any { it.isFormatSupported(context, format) }
+} catch (_: MediaCodecUtil.DecoderQueryException) {
+    false
+}
+
+private fun videoFailure(format: Format) =
+    if (dolbyVisionProfile(format) == 5) FailureReason.DOLBY_VISION_5 else FailureReason.UNSUPPORTED_VIDEO
+
+@OptIn(UnstableApi::class)
+internal fun codecName(format: Format): String = when (format.sampleMimeType) {
+    MimeTypes.VIDEO_H264 -> "H.264"
+    MimeTypes.VIDEO_H265 -> "HEVC (H.265)"
+    MimeTypes.VIDEO_AV1 -> "AV1"
+    MimeTypes.VIDEO_VP9 -> "VP9"
+    MimeTypes.VIDEO_VC1 -> "VC-1"
+    MimeTypes.VIDEO_MPEG2 -> "MPEG-2"
+    MimeTypes.VIDEO_DIVX, MimeTypes.VIDEO_MP4V -> "MPEG-4 Part 2"
+    MimeTypes.VIDEO_DOLBY_VISION -> "Dolby Vision profile ${dolbyVisionProfile(format) ?: "?"}"
+    else -> format.sampleMimeType?.substringAfter('/').orEmpty()
+}
+
+@OptIn(UnstableApi::class)
+internal fun subtitleMimeType(name: String): String = when (name.substringAfterLast('.').lowercase()) {
+    "ass", "ssa" -> MimeTypes.TEXT_SSA
+    "vtt" -> MimeTypes.TEXT_VTT
+    else -> MimeTypes.APPLICATION_SUBRIP
+}

@@ -1,0 +1,129 @@
+package io.github.devhari1433.torrentstreamer.ui
+
+import androidx.annotation.OptIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+data class PlayerUi(
+    val playWhenReady: Boolean = false,
+    val buffering: Boolean = false,
+    val durationMs: Long = 0,
+    val speed: Float = 1f,
+    val landscape: Boolean = false,
+    val tracks: Tracks = Tracks.EMPTY,
+)
+
+private fun Player.snapshot() = PlayerUi(
+    playWhenReady = playWhenReady,
+    buffering = playbackState == Player.STATE_BUFFERING,
+    durationMs = duration.coerceAtLeast(0),
+    speed = playbackParameters.speed,
+    landscape = videoSize.width * videoSize.pixelWidthHeightRatio > videoSize.height,
+    tracks = currentTracks,
+)
+
+@Composable
+fun rememberPlayerUi(player: Player): PlayerUi {
+    var ui by remember(player) { mutableStateOf(player.snapshot()) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                ui = player.snapshot()
+            }
+        }
+        player.addListener(listener)
+        ui = player.snapshot()
+        onDispose { player.removeListener(listener) }
+    }
+    return ui
+}
+
+/** The position, read twice a second while the controls are visible. */
+@Composable
+fun rememberPosition(player: Player): LongState {
+    val position = remember(player) { mutableLongStateOf(player.currentPosition) }
+    LaunchedEffect(player) {
+        while (true) {
+            position.longValue = player.currentPosition
+            delay(500)
+        }
+    }
+    return position
+}
+
+/** One entry of the audio or subtitle menu. */
+class TrackChoice(val label: String, val supported: Boolean, val selected: Boolean, val apply: (Player) -> Unit)
+
+@OptIn(UnstableApi::class)
+fun trackChoices(tracks: Tracks, type: Int): List<TrackChoice> =
+    tracks.groups.filter { it.type == type }.flatMap { group ->
+        (0 until group.length).map { i ->
+            TrackChoice(
+                label = trackLabel(group.getTrackFormat(i)),
+                supported = group.isTrackSupported(i, true),
+                selected = group.isTrackSelected(i),
+            ) { player ->
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(type, false)
+                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                    .build()
+            }
+        }
+    }
+
+fun Player.hideSubtitles() {
+    trackSelectionParameters = trackSelectionParameters.buildUpon()
+        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+}
+
+/** For example "English, Commentary, DTS, 5.1". */
+@OptIn(UnstableApi::class)
+fun trackLabel(format: Format): String {
+    val language = format.language?.takeIf { it != C.LANGUAGE_UNDETERMINED }
+        ?.let { Locale.forLanguageTag(it).displayLanguage }
+    val channels = when (format.channelCount) {
+        Format.NO_VALUE -> null
+        1 -> "Mono"
+        2 -> "Stereo"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> "${format.channelCount} ch"
+    }
+    val codec = AUDIO_CODECS[format.sampleMimeType]
+    return listOfNotNull(language, format.label, codec, channels).distinct()
+        .joinToString(", ").ifEmpty { "Track ${format.id ?: ""}".trim() }
+}
+
+private val AUDIO_CODECS = mapOf(
+    "audio/ac3" to "Dolby Digital",
+    "audio/eac3" to "Dolby Digital Plus",
+    "audio/eac3-joc" to "Dolby Digital Plus Atmos",
+    "audio/true-hd" to "Dolby TrueHD",
+    "audio/vnd.dts" to "DTS",
+    "audio/vnd.dts.hd" to "DTS-HD",
+    "audio/vnd.dts.hd;profile=lbr" to "DTS Express",
+    "audio/vnd.dts.uhd;profile=p2" to "DTS:X",
+    "audio/mp4a-latm" to "AAC",
+    "audio/opus" to "Opus",
+    "audio/vorbis" to "Vorbis",
+    "audio/flac" to "FLAC",
+    "audio/mpeg" to "MP3",
+    "audio/raw" to "PCM",
+)

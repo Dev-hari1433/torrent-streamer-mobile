@@ -352,7 +352,7 @@ The order matters because unmapping memory another goroutine is reading would cr
 | Service `onDestroy()` | Teardown if not already done |
 | `onTaskRemoved()` | Overridden: `pauseAllPlayersAndStopSelf()` and teardown. By default Media3 keeps playing after swipe-away |
 | Home or screen off while playing | Continues as a foreground media service |
-| Paused for 10 minutes | Media3 leaves the foreground state. We stop the stream and keep only the magnet and position in memory |
+| Paused for 10 minutes | Media3 leaves the foreground state. We stop the stream and keep only the source and position in memory, for "Continue watching" |
 | App backgrounded while resolving metadata | No foreground service is allowed yet as nothing is playing. The process may be frozen; the timeout is paused and resolving continues on return |
 | Cold start | Wipe `cacheDir/torrent_stream` before the engine can be created |
 | Process killed | No callback runs. RAM is gone, the disk ring was already unlinked, and cold start clears the directory |
@@ -375,8 +375,8 @@ Levels relax one step after 60 quiet seconds.
 
 | Change | Behaviour |
 |---|---|
-| Wi-Fi to cellular, or starting on cellular | Pause downloading unless the user allows mobile data (off by default) and show a one-tap "Allow mobile data for this stream?" dialog. If allowed, apply the metered peer limit |
-| Any change of default network | Old sockets are dead. Close all peer connections, call `Reannounce()`, and re-announce to DHT. LSD keeps the interface it had when the stream opened, which the library cannot change later |
+| Wi-Fi to cellular or to metered Wi-Fi, or starting on one | Pause downloading unless the user allows mobile data (off by default) and show a one-tap "Allow mobile data for this stream?" dialog. The answer holds for that stream. If allowed, apply the metered peer limit. Nothing is opened before the answer, as even the metadata lookup uses data |
+| Any change of default network | Old sockets are dead. Close all peer connections, add the known peers again (the library forgets a peer when its connection closes), call `Reannounce()`, and re-announce to DHT. LSD keeps the interface it had when the stream opened, which the library cannot change later |
 | Network lost | Keep the ring; playback continues from it; show "offline" when it runs dry |
 | VPN on or off | Treated as a network change |
 

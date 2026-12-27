@@ -1,0 +1,281 @@
+package io.github.devhari1433.torrentstreamer.e2e
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import java.io.File
+import kotlin.math.abs
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+
+private const val APP = "io.github.devhari1433.torrentstreamer"
+
+/**
+ * Streams generated videos from a sharer on the host through the installed app. The
+ * magnet links come as arguments from scripts/smoke-emulator.sh.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class StreamingTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val device = UiDevice.getInstance(instrumentation)
+    private val arguments: Bundle = InstrumentationRegistry.getArguments()
+    private val shots = File(instrumentation.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
+
+    @Before
+    fun start() {
+        device.wakeUp()
+        shell("am force-stop $APP")
+    }
+
+    @After
+    fun finish() {
+        shot("end-${SystemClock.uptimeMillis()}")
+        device.setOrientationNatural()
+        device.unfreezeRotation()
+        shell("svc wifi enable")
+        shell("am force-stop $APP")
+    }
+
+    @Test
+    fun a_firstRunAndSettings() {
+        launch()
+        shot("notice")
+        tap(By.res("accept"))
+        find(By.res("paste"))
+        shot("home")
+        tap(By.res("settings"))
+        find(By.text("Upload limit"))
+        shot("settings")
+        tap(By.res("back"))
+        // Not a magnet link.
+        view("magnet:?dn=nothing")
+        find(By.textContains("That is not a magnet link"))
+    }
+
+    /** Every sound format that needs FFmpeg, subtitles, seeking, rotation and background play. */
+    @Test
+    fun b_film() {
+        view(argument("film"))
+        awaitPlaying()
+        shot("film")
+        assertPictureMoves()
+
+        for (track in listOf("Track-EAC3", "Track-DTS", "Track-TrueHD", "Track-AC3")) {
+            menu("Audio", By.textContains(track))
+            assertAdvances("sound track $track")
+        }
+        menu("Subtitles", By.textContains("Film.en.srt"))
+        assertAdvances("external subtitles")
+        Thread.sleep(2_000)
+        shot("subtitles")
+
+        // Out of the buffer in both directions.
+        seek(0.9)
+        awaitPosition(100_000L..116_000L)
+        shot("seek-end")
+        seek(0.1)
+        awaitPosition(6_000L..30_000L)
+
+        menu("Speed", By.text("1.5×"))
+        menu("Speed", By.text("1×"))
+        menu("Picture size", By.text("Fill and crop"))
+
+        controls()
+        tap(By.desc("Live statistics"))
+        find(By.text("Video needs"))
+        find(By.text("RAM"))
+        shot("stats")
+        device.pressBack()
+
+        val before = position()
+        device.setOrientationNatural()
+        assertAdvances("rotation to portrait")
+        shot("portrait")
+        device.setOrientationLeft()
+        assertAdvances("rotation to landscape")
+        assertTrue("rotation restarted the film", position() >= before)
+
+        device.pressHome()
+        Thread.sleep(6_000)
+        assertTrue("not playing in the background", isPlaying())
+        view(null)
+        assertTrue("background play restarted the film", position() >= before + 5_000)
+
+        controls()
+        tap(By.desc("Pause"))
+        device.wait(Until.hasObject(By.desc("Play")), 5_000)
+        assertTrue("still playing after pause", !isPlaying())
+        tap(By.desc("Stop"))
+        find(By.res("paste"))
+    }
+
+    /** HEVC with the index at the end of the file, and both kinds of Dolby Vision. */
+    @Test
+    fun c_season() {
+        view(argument("show"))
+        find(By.text("Season 1"))
+        shot("picker")
+        tap(By.text("Show.S01E01.mp4"))
+        awaitPlaying()
+        assertPictureMoves()
+
+        chooseFile("Show.S02E01.Profile7.mp4")
+        awaitPlaying()
+        assertPictureMoves()
+        shot("profile7")
+
+        chooseFile("Show.S02E02.Profile5.mp4")
+        find(By.textContains("Dolby Vision profile 5"))
+        shot("profile5")
+        tap(By.res("close"))
+        find(By.res("paste"))
+    }
+
+    /** A change to mobile data asks first, then the same stream goes on. */
+    @Test
+    fun d_mobileData() {
+        shell("svc wifi disable")
+        Thread.sleep(3_000)
+        view(argument("film"))
+        find(By.text("Allow mobile data for this stream?"))
+        shot("mobile-data")
+        tap(By.text("Wait for Wi-Fi"))
+        find(By.text("Waiting for Wi-Fi."))
+        shell("svc wifi enable")
+        awaitPlaying()
+
+        // The answer was for that stream only.
+        view(argument("film"))
+        Thread.sleep(1_000)
+        awaitPlaying()
+        shell("svc wifi disable")
+        tap(By.text("Allow"), 30_000)
+        // Behind the 64 MiB buffer, so this needs the mobile connection.
+        seek(0.8)
+        awaitPosition(85_000L..110_000L)
+    }
+
+    // The app
+
+    private fun launch() = view(null)
+
+    private fun view(link: String?) {
+        val intent = if (link == null) {
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        intent.setClassName(APP, "$APP.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        instrumentation.targetContext.startActivity(intent)
+        assertTrue("the app did not open", device.wait(Until.hasObject(By.pkg(APP)), 20_000))
+    }
+
+    private fun chooseFile(name: String) {
+        controls()
+        tap(By.desc("Other files"))
+        tap(By.text(name))
+    }
+
+    private fun menu(name: String, choice: BySelector) {
+        controls()
+        tap(By.descStartsWith(name))
+        tap(choice)
+    }
+
+    /** Shows the controls, which hide after four seconds. */
+    private fun controls() {
+        if (device.hasObject(By.res("seek"))) return
+        // Hiding takes a moment, and a tap in that time would only hide them.
+        Thread.sleep(500)
+        if (!device.hasObject(By.res("seek"))) device.click(device.displayWidth / 5, device.displayHeight / 3)
+        find(By.res("seek"))
+    }
+
+    private fun seek(fraction: Double) {
+        controls()
+        val bar = find(By.res("seek")).visibleBounds
+        val from = bar.left + bar.width() / 2
+        val to = bar.left + (bar.width() * fraction).toInt()
+        device.swipe(arrayOf(android.graphics.Point(from, bar.centerY()), android.graphics.Point(to, bar.centerY())), 20)
+    }
+
+    private fun position(): Long {
+        controls()
+        val parts = find(By.res("position")).text.split(':').map(String::toLong)
+        return parts.fold(0L) { sum, n -> sum * 60 + n } * 1000
+    }
+
+    private fun isPlaying(): Boolean = shell("dumpsys media_session").substringAfter("package=$APP", "")
+        .lineSequence().firstOrNull { "state=PlaybackState" in it }.orEmpty().contains(Regex("""state=(PLAYING\()?3"""))
+
+    private fun awaitPlaying() = await("playback did not start", 60_000) { isPlaying() }
+
+    private fun assertAdvances(what: String) {
+        awaitPlaying()
+        val first = position()
+        await("no progress after $what", 20_000) { position() > first }
+        assertTrue("failed after $what", !device.hasObject(By.res("failure")))
+    }
+
+    private fun awaitPosition(range: LongRange) {
+        await("position ${position()} is not in $range", 40_000) { position() in range && isPlaying() }
+        assertAdvances("seeking")
+    }
+
+    /** The test card has a moving part, so two pictures must differ and must not be black. */
+    private fun assertPictureMoves() = await("the picture does not move", 20_000) {
+        val a = pixels()
+        Thread.sleep(700)
+        val b = pixels()
+        val colourful = a.count { (it and 0xFF) > 100 || (it shr 8 and 0xFF) > 100 || (it shr 16 and 0xFF) > 100 }
+        colourful > a.size / 4 && a.indices.count { abs((a[it] and 0xFF) - (b[it] and 0xFF)) > 40 } > a.size / 200
+    }
+
+    private fun pixels(): IntArray {
+        val screen = instrumentation.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
+        val small = Bitmap.createScaledBitmap(screen, 160, 90, false)
+        return IntArray(160 * 90).also { small.getPixels(it, 0, 160, 0, 0, 160, 90) }
+    }
+
+    // Helpers
+
+    private fun find(selector: BySelector, timeoutMs: Long = 30_000): UiObject2 =
+        device.wait(Until.findObject(selector), timeoutMs) ?: throw AssertionError("not on the screen: $selector")
+
+    private fun tap(selector: BySelector, timeoutMs: Long = 30_000) = find(selector, timeoutMs).click()
+
+    private fun await(message: String, timeoutMs: Long, condition: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + timeoutMs
+        while (!condition()) {
+            if (SystemClock.uptimeMillis() > end) {
+                shot("failed")
+                throw AssertionError(message)
+            }
+            Thread.sleep(300)
+        }
+    }
+
+    private fun argument(name: String): String =
+        requireNotNull(arguments.getString(name)) { "missing argument $name" }
+
+    private fun shell(command: String): String = device.executeShellCommand(command)
+
+    private fun shot(name: String) {
+        device.takeScreenshot(File(shots, "$name.png"))
+    }
+}

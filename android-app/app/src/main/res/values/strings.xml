@@ -1,4 +1,144 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Torrent Streamer</string>
+
+    <string name="notice_title">Before you start</string>
+    <string name="notice_ip">BitTorrent is a public network. While you watch, other people in the same torrent can see your IP address, and your phone also uploads parts of the video to them.</string>
+    <string name="notice_rights">Only stream what you have the right to watch and share. The app has no search and no catalogue.</string>
+    <string name="notice_storage">Nothing is saved. Video stays in a small temporary cache that is emptied when you stop.</string>
+    <string name="notice_accept">I understand</string>
+
+    <string name="home_title">Stream a torrent</string>
+    <string name="home_subtitle">Paste a magnet link and start watching. Nothing is saved to your phone.</string>
+    <string name="magnet_label">Magnet link</string>
+    <string name="magnet_play">Play</string>
+    <string name="paste">Paste from clipboard</string>
+    <string name="open_file">Open a .torrent file</string>
+    <string name="bad_input">That is not a magnet link or a torrent file.</string>
+    <string name="clipboard_empty">The clipboard has no magnet link.</string>
+    <string name="resume_title">Continue watching</string>
+    <string name="resume_text">%1$s, at %2$s</string>
+    <string name="resume_button">Continue</string>
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="stop">Stop</string>
+
+    <string name="opening_title">Looking up the torrent</string>
+    <string name="opening_text">Asking other people in the swarm for the file list. This usually takes a few seconds and stops after one minute.</string>
+    <string name="waiting_connection">No internet connection. The stream continues when you are back online.</string>
+    <string name="waiting_wifi">Waiting for Wi-Fi.</string>
+    <string name="waiting_permission">Waiting for your answer about mobile data.</string>
+    <string name="use_mobile_data">Use mobile data</string>
+
+    <string name="mobile_title">Allow mobile data for this stream?</string>
+    <string name="mobile_text">You are not on unlimited Wi-Fi. Video uses a lot of data: a whole film can take several gigabytes.</string>
+    <string name="mobile_text_size">You are not on unlimited Wi-Fi. This video is %1$s.</string>
+    <string name="mobile_allow">Allow</string>
+    <string name="mobile_wait">Wait for Wi-Fi</string>
+
+    <string name="choose_title">Choose a video</string>
+    <string name="season">Season %1$d</string>
+    <string name="episodes">Episodes</string>
+    <string name="episode">Episode %1$d</string>
+    <string name="other_files">Other files</string>
+    <string name="now_playing">Playing now</string>
+    <string name="files_truncated">This torrent has more files than can be listed.</string>
+
+    <string name="buffering_title">Getting the first pieces</string>
+    <string name="buffering">Buffering</string>
+    <string name="prebuffer">%1$d%% ready</string>
+    <string name="peers_line">%1$d connected, %2$d with the whole file</string>
+    <string name="rate_line">%1$s down</string>
+    <string name="rate_line_needed">%1$s down, video needs %2$s</string>
+    <string name="retry">Try again</string>
+
+    <string name="notice_no_peers">No one is sharing this right now. Still looking.</string>
+    <string name="notice_slow">Connection is slower than this video needs. Expect pauses.</string>
+    <string name="notice_mode_changed">Your phone is low on memory. Buffering on storage instead.</string>
+    <string name="notice_ring_shrunk">Your phone is low on memory. Using a smaller buffer.</string>
+    <string name="notice_low_storage">Storage is almost full. Playback may stop.</string>
+    <string name="notice_large_on_disk">This large video is buffered on storage. Watching all of it writes %1$s to flash memory.</string>
+    <string name="notice_audio">This phone cannot play the sound format of this video.</string>
+
+    <string name="stats">Live statistics</string>
+    <string name="stats_download">Download</string>
+    <string name="stats_upload">Upload</string>
+    <string name="stats_needed">Video needs</string>
+    <string name="stats_peers">Connected</string>
+    <string name="stats_seeders">With whole file</string>
+    <string name="stats_known">Known</string>
+    <string name="stats_prebuffer">Start buffer</string>
+    <string name="stats_ahead">Ready ahead</string>
+    <string name="stats_ahead_time">%1$d MB, %2$d s</string>
+    <string name="stats_mb">%1$d MB</string>
+    <string name="stats_cache">Cache</string>
+    <string name="stats_cache_value">%1$d of %2$d MB</string>
+    <string name="stats_downloaded">Downloaded</string>
+    <string name="stats_wasted">Discarded</string>
+    <string name="stats_failures">Bad pieces</string>
+    <string name="stats_unknown">Not known yet</string>
+    <string name="stats_map">Pieces</string>
+    <string name="stats_map_description">%1$d of %2$d pieces in the buffer window are ready</string>
+    <string name="legend_ready">Ready</string>
+    <string name="legend_loading">Loading</string>
+    <string name="legend_playhead">Playing</string>
+    <string name="legend_wanted">Wanted</string>
+    <string name="mode_ram">RAM</string>
+    <string name="mode_disk">DISK</string>
+
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="rewind">Back 10 seconds</string>
+    <string name="forward">Forward 10 seconds</string>
+    <string name="next_episode">Next episode</string>
+    <string name="next_episode_name">Next: %1$s</string>
+    <string name="replay">Watch again</string>
+    <string name="position">Position</string>
+    <string name="position_of">%1$s of %2$s</string>
+    <string name="audio">Audio</string>
+    <string name="subtitles">Subtitles</string>
+    <string name="subtitles_off">Off</string>
+    <string name="audio_off">No sound tracks</string>
+    <string name="track_unsupported">%1$s (not supported)</string>
+    <string name="speed">Speed</string>
+    <string name="speed_value">%1$s×</string>
+    <string name="aspect">Picture size</string>
+    <string name="aspect_fit">Fit</string>
+    <string name="aspect_zoom">Fill and crop</string>
+    <string name="aspect_stretch">Stretch</string>
+    <string name="show_controls">Show controls</string>
+    <string name="hide_controls">Hide controls</string>
+
+    <string name="failed_title">This cannot be played</string>
+    <string name="fail_bad_input">The link or torrent file is damaged.</string>
+    <string name="fail_no_metadata">No one answered with the file list. The torrent may have no active sharers.</string>
+    <string name="fail_torrent_too_large">This torrent is too large to open.</string>
+    <string name="fail_no_video">This torrent has no video that can be played.</string>
+    <string name="fail_pieces_too_large">The pieces of this torrent are too large for this phone.</string>
+    <string name="fail_no_memory">There is not enough free memory. Close other apps and try again.</string>
+    <string name="fail_no_space">There is not enough free storage for the temporary cache. Free some space and try again.</string>
+    <string name="fail_engine">The torrent engine stopped unexpectedly.</string>
+    <string name="fail_unsupported_video">This phone cannot play %1$s video.</string>
+    <string name="fail_dolby_vision">This is Dolby Vision profile 5, which only works on phones with Dolby Vision. The file has no standard picture to fall back to.</string>
+    <string name="fail_unsupported_file">The file format is not supported or the file is damaged.</string>
+    <string name="fail_playback">Playback stopped because of an unexpected problem.</string>
+    <string name="contents">In this torrent</string>
+    <string name="close">Close</string>
+
+    <string name="upload_title">Upload limit</string>
+    <string name="upload_text">Sharing back keeps torrents alive. On mobile data the limit is never above 256 KB/s.</string>
+    <string name="upload_kb">%1$d KB/s</string>
+    <string name="upload_mb">%1$d MB/s</string>
+    <string name="mobile_setting">Always allow mobile data</string>
+    <string name="mobile_setting_text">When off, the app asks for each stream.</string>
+    <string name="trackers_title">Extra trackers</string>
+    <string name="trackers_text">Used to find people for public torrents, one address per line, up to 20. Changes apply to the next stream.</string>
+    <string name="trackers_label">Tracker addresses</string>
+    <string name="trackers_bad">Not a tracker address: %1$s</string>
+    <string name="trackers_too_many">Only the first 20 addresses can be used.</string>
+    <string name="trackers_save">Save</string>
+    <string name="trackers_saved">Saved</string>
+    <string name="trackers_reset">Restore defaults</string>
+    <string name="about_title">About</string>
+    <string name="about_text">Version %1$s. Free software under GPL-3.0. Source: github.com/Dev-hari1433/torrent-streamer-mobile</string>
 </resources>

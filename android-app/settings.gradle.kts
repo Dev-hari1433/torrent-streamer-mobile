@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "torrent-streamer"
-include(":app")
+include(":app", ":e2e")

@@ -28,14 +28,16 @@ Status: approved on 27 December 2026. Versions checked on 27 December 2026 again
 | Material 3 | **1.4.0**, from the BOM | Built | |
 | `androidx.media3` (all modules) | **1.9.5** | Built | See decision D1 |
 | `org.jellyfin.media3:media3-ffmpeg-decoder` | **1.9.0+1** | Built | Newest published |
-| OkHttp | **5.3.2** | Built | 5.5.1 requires `compileSdk 37` |
 | `core-ktx` | **1.18.0** | Built | 1.19 and later need 37 |
 | `activity-compose` | **1.13.1** | Built | |
 | `lifecycle-*-compose` | **2.10.0** | Built | 2.11.1 needs 37 |
-| `navigation-compose` | **2.9.8** | Built | 2.10 and later need 37 |
 | `datastore-preferences` | **1.2.1** | Built | |
 | Coroutines | **1.11.0** | Built | |
 | `kotlinx-serialization-json` | **1.11.0** | Built | |
+| Tests: `junit`, `kotlinx-coroutines-test` | **4.13.2**, **1.11.0** | Built | |
+| Emulator tests: `androidx.test:runner`, `androidx.test.ext:junit`, `uiautomator` | **1.7.0**, **1.3.0**, **2.3.0** | Built | |
+
+Not used: OkHttp, as Media3's own HTTP source reaches the loopback server, and Navigation, as the screen follows from the stream state.
 
 `compileSdk 36` is what holds several libraries back. Raising only `compileSdk` to 37 would unlock newer versions without changing runtime behaviour, but it was specified as 36 and nothing here needs more.
 
@@ -106,7 +108,7 @@ File size does not drive memory use here; the ring does. The danger is ring, cod
 | Mitigation | Detail |
 |---|---|
 | Automatic DISK mode | Under 1.5 GiB available, low-RAM devices, or after a previous memory kill |
-| Learn from exits | At start, read `ApplicationExitInfo`. `REASON_LOW_MEMORY`, `REASON_MEMORY_LIMITER`, or `REASON_OTHER` with a description containing `MemoryLimiter` forces DISK for the next stream |
+| Learn from exits | At start, read `ApplicationExitInfo`. `REASON_LOW_MEMORY`, `REASON_MEMORY_LIMITER`, or `REASON_OTHER` with a description containing `MemoryLimiter` forces DISK for the next streams. Only kills in the last 7 days while the app was in use count, as Android kills cached apps for memory all the time |
 | Ring outside the Go heap | No garbage-collector over-allocation |
 | Small ExoPlayer buffer | 32 MiB instead of 125 MiB |
 | Pressure levels 1 to 3 | ARCHITECTURE section 8.3, using polling because Android 14 to 17 do not deliver the running-app `onTrimMemory` levels |

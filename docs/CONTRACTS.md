@@ -92,22 +92,23 @@ Only `EngineController` touches the generated classes. The rest of the app depen
 interface TorrentEngine {
     val state: StateFlow<EngineState>
     val telemetry: StateFlow<Telemetry?>
-    val events: SharedFlow<EngineEvent>
 
-    suspend fun open(source: TorrentSource): SessionId
-    suspend fun select(session: SessionId, fileIndex: Int, policy: MemoryPolicy): StreamInfo
-    suspend fun stop(session: SessionId)
+    suspend fun open(source: TorrentSource): Flow<EngineEvent>
+    suspend fun select(fileIndex: Int, policy: MemoryPolicy): StreamInfo
     suspend fun setNetwork(state: NetworkState)
-    suspend fun setMemoryPressure(level: MemoryPressure)
+    suspend fun setMemoryPressure(level: Int)
     suspend fun setUploadLimit(bytesPerSec: Long)
-    suspend fun close()
+    suspend fun stop()
 }
 ```
 
-- `onEvent` only parses and calls `tryEmit`. `state` and `telemetry` keep the latest value. `events` has a buffer of 64 and drops the oldest telemetry, never state changes or errors.
+- There is one stream at a time. `open` ends the earlier session, and creates a new Go engine with the current settings.
+- `open` returns the events of its own session: metadata, notices and errors, in order and without loss. `state` and `telemetry` keep only the latest value.
 - Events whose `sessionId` is not current are ignored. This prevents late events from a stopped stream from affecting a new one.
+- All calls run on one background thread, so they cannot overlap. `onEvent` only parses and hands over.
+- Network state, pressure level and upload limit may be set at any time and also apply to later sessions.
 - Kotlin holds a strong reference to the listener for as long as the engine lives.
-- `stop` and `close` run in `NonCancellable`, so closing a screen cannot interrupt cleanup.
+- `stop` runs in `NonCancellable`, so closing a screen cannot interrupt cleanup.
 
 ### 1.4 JSON inputs
 
@@ -314,7 +315,7 @@ The Phase 2 server must pass: each row of 2.3 and 2.5; offsets above 4 GiB; the 
 | `STATE` | `{"from": "PREBUFFERING", "to": "STREAMING", "reason": "PLAYHEAD_READY"}` |
 | `METADATA_READY` | Section 3.2 |
 | `TELEMETRY` | Section 3.3 |
-| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK`. Go sends `NO_PEERS` (none for 20 seconds) and `RING_SHRUNK`; Kotlin adds the other two, as only it knows the duration and restarts the stream in another mode |
+| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK`. Go sends `NO_PEERS` (none for 20 seconds) and `RING_SHRUNK`; Kotlin adds the other two, as only it knows the duration and restarts the stream in another mode. Kotlin also has its own notices for low storage, a large file in DISK mode, and an unsupported sound format |
 | `ERROR` | `{"code": "E_META_TIMEOUT", "fatal": true}` |
 
 States: `IDLE`, `RESOLVING_META`, `SELECTING_FILE`, `PREBUFFERING`, `STREAMING`, `SEEKING`, `STOPPING`, `CLEANED_UP`.
