@@ -397,6 +397,20 @@ class StreamControllerTest {
     }
 
     @Test
+    fun `a stream that never starts ends after half an hour`() = test {
+        openFilm()
+        wait(29.minutes)
+        assertEquals(Stage.Playing(film, started = false), stage)
+        wait(2.minutes)
+        assertEquals(Stage.Idle, stage)
+        assertNotNull(c.state.value.resume)
+        // One that starts late goes on.
+        playFilm()
+        wait(40.minutes)
+        assertEquals(Stage.Playing(film, started = true), stage)
+    }
+
+    @Test
     fun `the end of the film counts as a pause, and playing again does not`() = test {
         playFilm()
         c.onEndedChanged(true)

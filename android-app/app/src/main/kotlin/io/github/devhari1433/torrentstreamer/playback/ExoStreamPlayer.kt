@@ -2,6 +2,9 @@ package io.github.devhari1433.torrentstreamer.playback
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -64,6 +67,20 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
         .setStuckBufferingDetectionTimeoutMs(Int.MAX_VALUE)
         .build()
 
+    private val recovery = RecoveryPolicy()
+    private val hangs = HangDetector()
+    private val handler = Handler(Looper.getMainLooper())
+    private val hangCheck = object : Runnable {
+        override fun run() {
+            val waiting = exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING
+            if (hangs.check(waiting, exo.totalBufferedDuration, exo.currentPosition, SystemClock.elapsedRealtime())) {
+                // Only the sound can be switched off. FFmpeg decodes nothing else.
+                recover(sound = true, lasting = true) { listener?.onFailed(FailureReason.PLAYBACK, null) }
+            }
+            if (exo.playbackState == Player.STATE_BUFFERING) handler.postDelayed(this, HANG_CHECK_MS)
+        }
+    }
+
     override var listener: StreamPlayer.Listener? = null
     override val positionMs get() = exo.currentPosition
     override val durationMs get() = exo.duration.coerceAtLeast(0)
@@ -88,7 +105,12 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
             .build()
         exo.playWhenReady = false
-        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides().build()
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverrides()
+            // Left over from a film that had to go on without sound.
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .build()
+        recovery.reset()
         exo.setMediaItem(item, positionMs)
         exo.prepare()
     }
@@ -101,6 +123,7 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
 
     fun release() {
         listener = null
+        handler.removeCallbacks(hangCheck)
         exo.release()
     }
 
@@ -109,6 +132,8 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
+        handler.removeCallbacks(hangCheck)
+        if (playbackState == Player.STATE_BUFFERING) handler.postDelayed(hangCheck, HANG_CHECK_MS)
         if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_READY) {
             listener?.onEndedChanged(playbackState == Player.STATE_ENDED)
         }
@@ -126,6 +151,27 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
 
     override fun onPlayerError(error: PlaybackException) {
         val format = (error as? ExoPlaybackException)?.rendererFormat
+        val sound = MimeTypes.isAudio(format?.sampleMimeType) || error.errorCode in SOUND_OUTPUT_ERRORS
+        recover(sound, lasting = error.errorCode in LASTING_ERRORS) { report(error, format) }
+    }
+
+    private fun recover(sound: Boolean, lasting: Boolean, giveUp: () -> Unit) {
+        val hasSound = C.TRACK_TYPE_AUDIO !in exo.trackSelectionParameters.disabledTrackTypes
+        when (recovery.next(sound && hasSound, lasting, SystemClock.elapsedRealtime())) {
+            // Continues at the same position.
+            Recovery.TRY_AGAIN -> exo.prepare()
+            Recovery.WITHOUT_SOUND -> {
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .build()
+                exo.prepare()
+                listener?.onUnsupportedAudio()
+            }
+            Recovery.GIVE_UP -> giveUp()
+        }
+    }
+
+    private fun report(error: PlaybackException, format: Format?) {
         when {
             format != null && MimeTypes.isVideo(format.sampleMimeType) ->
                 listener?.onFailed(videoFailure(format), codecName(format))
@@ -141,6 +187,18 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
         const val READ_TIMEOUT_MS = 60_000
         const val BUFFER_BYTES = 32 shl 20
         const val SEEK_STEP_MS = 10_000L
+        const val HANG_CHECK_MS = 2_000L
+
+        val SOUND_OUTPUT_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+        )
+        val LASTING_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+        )
     }
 }
 

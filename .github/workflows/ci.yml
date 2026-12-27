@@ -19,8 +19,15 @@ env:
 
 jobs:
   engine:
-    name: Go engine tests
-    runs-on: ubuntu-latest
+    name: Go engine tests (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-latest }
+          # What phones have.
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -42,7 +49,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: engine-test-log
+          name: engine-test-log-${{ matrix.arch }}
           path: engine-tests.log
 
   android:
@@ -99,8 +106,15 @@ jobs:
             android-app/app/build/reports/lint-results-release.html
 
   smoke:
-    name: Stream on a 16 KB emulator
+    name: Stream on Android ${{ matrix.version }}
     needs: android
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: '16 with 16 KB pages', api: 36, image: 'system-images;android-36;google_apis_ps16k;x86_64' }
+          # The oldest version that the app supports.
+          - { version: '8', api: 26, image: 'system-images;android-26;google_apis;x86_64' }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -125,9 +139,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Stream to the release APK
-        run: scripts/smoke-emulator.sh "$(find apks -name app-release.apk)" "$(find apks -name e2e-debug.apk)" smoke
+        run: scripts/smoke-emulator.sh "$(find apks -name app-release.apk)" "$(find apks -name e2e-debug.apk)" smoke '${{ matrix.image }}'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: smoke
+          name: smoke-${{ matrix.api }}
           path: smoke

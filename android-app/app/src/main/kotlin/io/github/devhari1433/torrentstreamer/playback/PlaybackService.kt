@@ -57,6 +57,11 @@ class PlaybackService : MediaSessionService() {
             .build()
         // Without this Media3 waits for a MediaController before it shows a notification.
         addSession(session)
+        setListener(object : Listener {
+            // The stream became ready after the user had left the app. Android would soon
+            // cut the sound off, so it waits for them.
+            override fun onForegroundServiceStartNotAllowedException() = streamPlayer.exo.pause()
+        })
         // Finding peers on the same Wi-Fi uses multicast, which Android filters out by default.
         multicast = getSystemService(WifiManager::class.java).createMulticastLock("peers")
             .apply { setReferenceCounted(false) }
@@ -85,6 +90,13 @@ class PlaybackService : MediaSessionService() {
         if (intent?.action == ACTION_BIND) LocalBinder() else super.onBind(intent)
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+
+    /** Media3 enters the foreground at playback. The start buffer needs it too, or Android freezes the app. */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val stage = controller.state.value.stage
+        val starting = stage is Stage.Playing && !stage.started
+        super.onUpdateNotification(session, startInForegroundRequired || starting)
+    }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)

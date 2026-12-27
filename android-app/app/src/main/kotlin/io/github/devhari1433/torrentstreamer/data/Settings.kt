@@ -2,15 +2,19 @@ package io.github.devhari1433.torrentstreamer.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 data class Settings(
@@ -54,13 +58,17 @@ fun parseTrackers(text: String): Pair<List<String>, List<String>> {
     return good.take(MAX_TRACKERS) to bad + good.drop(MAX_TRACKERS)
 }
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore("settings")
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    "settings",
+    // Defaults are better than an app that cannot start.
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /** The only data that the app keeps. */
 class SettingsStore(context: Context) {
     private val store = context.applicationContext.dataStore
 
-    val settings: Flow<Settings> = store.data.map { p ->
+    val settings: Flow<Settings> = store.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }.map { p ->
         Settings(
             noticeAccepted = p[NOTICE] ?: false,
             mobileData = p[MOBILE] ?: false,

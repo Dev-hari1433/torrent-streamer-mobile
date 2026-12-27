@@ -11,7 +11,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
-import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
@@ -113,10 +112,11 @@ class StreamingTest {
         shot("stats")
         // For the log, to judge the numbers over time.
         repeat(5) {
-            Log.i("StreamingTest", device.findObject(By.res("stats")).findObjects(By.clazz("android.widget.TextView")).joinToString { it.text })
+            Log.i("StreamingTest", device.findObjects(By.clazz("android.widget.TextView")).joinToString(transform = ::textOf))
             Thread.sleep(2_000)
         }
-        device.findObject(By.res("stats")).scroll(Direction.DOWN, 1f)
+        val x = device.displayWidth / 2
+        device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 4, 20)
         find(By.text("Pieces"))
         shot("stats-map")
         device.pressBack()
@@ -283,6 +283,12 @@ class StreamingTest {
     }
 
     // Helpers
+
+    private fun textOf(view: UiObject2): String = try {
+        view.text.orEmpty()
+    } catch (_: StaleObjectException) {
+        "(changed)"
+    }
 
     private fun find(selector: BySelector, timeoutMs: Long = 30_000): UiObject2 =
         device.wait(Until.findObject(selector), timeoutMs) ?: throw AssertionError("not on the screen: $selector")

@@ -93,17 +93,17 @@ class EngineController(
         info
     }
 
-    override suspend fun setNetwork(state: NetworkState) = call {
+    override suspend fun setNetwork(state: NetworkState) = tell {
         network = state
         engine?.setNetwork(json.encodeToString(state)) ?: Unit
     }
 
-    override suspend fun setMemoryPressure(level: Int) = call {
+    override suspend fun setMemoryPressure(level: Int) = tell {
         pressure = level
         engine?.setMemoryPressure(level) ?: Unit
     }
 
-    override suspend fun setUploadLimit(bytesPerSec: Long) = call {
+    override suspend fun setUploadLimit(bytesPerSec: Long) = tell {
         uploadLimit = bytesPerSec
         engine?.setUploadLimit(bytesPerSec) ?: Unit
     }
@@ -122,6 +122,14 @@ class EngineController(
         }
         _telemetry.value = null
         _state.value = EngineState.IDLE
+    }
+
+    /** Tells the engine about the device. The next engine is told again, so errors do not matter. */
+    private suspend fun tell(block: () -> Unit) = withContext(dispatcher) {
+        try {
+            block()
+        } catch (_: Exception) {
+        }
     }
 
     private suspend fun <T> call(block: suspend () -> T): T = withContext(dispatcher) {

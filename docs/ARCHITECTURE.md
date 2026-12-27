@@ -335,7 +335,7 @@ Pausing is a player state, not an engine state. A swarm stall keeps the state `S
 
 The order matters because unmapping memory another goroutine is reading would crash the process.
 
-1. Reject new calls and cancel the session's root context.
+1. Reject new calls and cancel the session's root context. This also ends dials and handshakes with peers, which the library itself would continue for up to 20 seconds. HTTP trackers get one more second to hear that we have stopped.
 2. Close the HTTP server and all its connections, without graceful draining.
 3. Wait for handlers and the scheduler.
 4. Drop the torrent and close the client, which closes peers, DHT and listeners.
@@ -353,6 +353,9 @@ The order matters because unmapping memory another goroutine is reading would cr
 | `onTaskRemoved()` | Overridden: `pauseAllPlayersAndStopSelf()` and teardown. By default Media3 keeps playing after swipe-away |
 | Home or screen off while playing | Continues as a foreground media service |
 | Paused for 10 minutes | Media3 leaves the foreground state. We stop the stream and keep only the source and position in memory, for "Continue watching" |
+| Home or screen off while the start buffer fills | Continues as a foreground media service, which Android allows because the app was visible a moment ago. If it refuses, playback waits, paused, for the user |
+| Nothing plays 30 minutes after a file was chosen | As after a long pause |
+| Player error | Tried once more at the same position, as many are over at once. If the sound fails again, or a decoder hangs for 8 seconds with a full buffer, playback goes on without sound and says so. Otherwise a message with the reason |
 | App backgrounded while resolving metadata | No foreground service is allowed yet as nothing is playing. The process may be frozen; the timeout is paused and resolving continues on return |
 | Cold start | Wipe `cacheDir/torrent_stream` before the engine can be created |
 | Process killed | No callback runs. RAM is gone, the disk ring was already unlinked, and cold start clears the directory |

@@ -38,7 +38,7 @@ The milestone that creates each part is in brackets. Everything exists except th
 │   ├── build-engine.sh                 gomobile bind with pinned flags [M0]
 │   ├── check-16kb.sh                   ELF and ZIP alignment of every .so [M0]
 │   ├── test-check-16kb.sh              Proves that check-16kb.sh catches bad libraries [M0]
-│   ├── smoke-emulator.sh               Streams to the release APK on a 16 KB emulator [M0, M9]
+│   ├── smoke-emulator.sh               Streams to the release APK on an emulator [M0, M9]
 │   ├── make-test-media.sh              Videos for that, with add_dolby_vision_box.py [M9]
 │   ├── check-needed-libs.sh            No native library depends on a missing one [M9]
 │   └── check-media3-abi.sh             Decision D1 link check, with media3_abi.py [M0]
@@ -159,7 +159,7 @@ The optional Upstash metadata cache was removed on 27 December 2026, before it w
 
 ### M9. Integration
 
-- CI streams generated videos to the release APK on a 16 KB emulator: all four FFmpeg sound formats, subtitles, seeks, rotation, background play, Dolby Vision profiles 7 and 5, a switch to mobile data, swipe-away and a crash.
+- CI streams generated videos to the release APK on emulators with Android 16 (16 KB pages) and Android 8: all four FFmpeg sound formats, subtitles, seeks, rotation, background play, Dolby Vision profiles 7 and 5, a switch to mobile data, swipe-away, leaving the app while it loads, and a crash. The engine tests run on x86-64 and ARM64.
 - Legally shareable test torrents play from paste to picture on two physical phones and a 16 KB emulator.
 - No open defect that loses playback, leaks storage or crashes.
 

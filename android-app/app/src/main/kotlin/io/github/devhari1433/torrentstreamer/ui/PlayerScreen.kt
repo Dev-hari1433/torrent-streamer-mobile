@@ -123,7 +123,7 @@ fun PlayerScreen(service: PlaybackService.LocalBinder, state: StreamState, stage
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Video(player, aspect, keepScreenOn = ui.playWhenReady)
+        Video(player, aspect, keepScreenOn = if (stage.started) ui.playWhenReady && !stage.ended else state.waiting == Waiting.NONE)
         if (!stage.started) {
             StartOverlay(state, stage, telemetry, controller::stop, controller::retry, controller::allowMobileData) {
                 stats = true

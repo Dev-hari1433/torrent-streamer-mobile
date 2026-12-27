@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Streams generated videos from this computer to an app on an emulator with 16 KB pages.
+# Streams generated videos from this computer to an app on an emulator.
 # The e2e APK drives the screens; the checks that need root run from here. Needs KVM, Go,
 # and ffmpeg.
 #
-# Usage: smoke-emulator.sh <app.apk> <e2e.apk> <output directory for pictures and logs>
+# Usage: smoke-emulator.sh <app.apk> <e2e.apk> <output directory for pictures and logs> [system image]
+# The default image has 16 KB pages.
 set -euo pipefail
 
-usage="usage: $0 <app.apk> <e2e.apk> <output directory>"
+usage="usage: $0 <app.apk> <e2e.apk> <output directory> [system image]"
 apk=${1:?$usage}
 e2e=${2:?$usage}
 out=${3:?$usage}
 here=$(cd "$(dirname "$0")" && pwd)
-image='system-images;android-36;google_apis_ps16k;x86_64'
+image=${4:-system-images;android-36;google_apis_ps16k;x86_64}
 app=io.github.devhari1433.torrentstreamer
 data=/data/data/$app
 tools="${ANDROID_HOME:?}/cmdline-tools/latest/bin"
@@ -66,9 +67,11 @@ until [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 
   sleep 2
 done
 echo "booted in $SECONDS s"
-echo "page size: $("$adb" shell getconf PAGE_SIZE)"
-[ "$("$adb" shell getconf PAGE_SIZE | tr -d '\r')" = 16384 ]
-
+if [[ $image == *ps16k* ]]; then
+  [ "$("$adb" shell getconf PAGE_SIZE | tr -d '\r')" = 16384 ] || { echo 'error: no 16 KB pages' >&2; exit 1; }
+fi
+sdk=$("$adb" shell getprop ro.build.version.sdk | tr -d '\r')
+echo "API level $sdk"
 
 sh() { "$adb" shell "$1" | tr -d '\r'; }
 until_ok() { # <seconds> <what> <command>
@@ -106,23 +109,39 @@ start_film() {
   until_ok 60 'playback did not start' playing
 }
 # Inode 0 means that the app has closed it, and only the kernel is still saying goodbye.
-sockets() { sh "cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 | awk '\$8 == $uid && \$10 != 0'"; }
+sockets() { sh 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6' | awk -v uid="$uid" '$8 == uid && $10 != 0'; }
 services() { sh "dumpsys activity services $app" | grep ServiceRecord || true; }
 leftovers() { sh "ls -A $data/cache/torrent_stream 2>/dev/null"; }
 
 start_film
 # Android itself sends this after a notification goes away.
-sh 'cmd media_session dispatch stop'
+if [ "$sdk" -ge 29 ]; then sh 'cmd media_session dispatch stop'; else sh 'media dispatch stop'; fi
 sleep 2
 playing || { echo 'error: another app could stop the player' >&2; exit 1; }
 [ -n "$(sockets)" ] || { echo 'error: the socket check sees nothing while streaming' >&2; exit 1; }
 [ -n "$(services)" ] || { echo 'error: the service check sees nothing while streaming' >&2; exit 1; }
-task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+if [ "$sdk" -ge 31 ]; then
+  task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+else
+  task=$(sh 'am stack list' | awk -v app="$app/" '/^Stack id=/ { sub("id=", "", $2); id = $2 } index($0, app) { print id; exit }')
+fi
+[ -n "$task" ] || { echo 'error: the task was not found' >&2; exit 1; }
 sh "am stack remove $task"
 until_ok 3 'the service survived the removal of the task' '[ -z "$(services)" ]'
 until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; exit 1; }
 [ -z "$(leftovers)" ] || { echo "error: left in the cache: $(leftovers)" >&2; exit 1; }
 echo 'swiping the app away ends the service, the sockets and the cache'
+
+# Leaving the app while the video loads must neither crash it nor lose the stream.
+sh "am start -W -a android.intent.action.VIEW -d '${magnet[Film]}' $app/.MainActivity" >/dev/null
+sh 'input keyevent KEYCODE_HOME'
+pid=$(sh "pidof $app")
+sleep 10
+sh "am start -W -n $app/.MainActivity" >/dev/null
+ready() { sh 'dumpsys media_session' | grep -A8 "package=$app" | grep -qE 'state=([A-Z]+\()?[23]'; }
+until_ok 60 'the stream was lost after leaving the app' ready
+[ "$(sh "pidof $app")" = "$pid" ] || { echo 'error: the app crashed in the background' >&2; exit 1; }
+echo 'a stream survives leaving the app while it loads'
 
 start_film
 sh "kill -9 \$(pidof $app)"

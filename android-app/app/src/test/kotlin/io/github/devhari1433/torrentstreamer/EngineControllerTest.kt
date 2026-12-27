@@ -33,6 +33,7 @@ class EngineControllerTest {
         val calls = mutableListOf<String>()
         var selectError: Exception? = null
         var openError: Exception? = null
+        var deviceError: Exception? = null
         var closeError: Exception? = null
 
         override fun openMagnet(uri: String): String {
@@ -52,7 +53,10 @@ class EngineControllerTest {
                 "subtitles":[{"fileIndex":1,"url":"v","contentType":"t","name":"a.srt","language":"en"}]}"""
         }
 
-        override fun setNetwork(network: String) { calls += "network $network" }
+        override fun setNetwork(network: String) {
+            deviceError?.let { throw it }
+            calls += "network $network"
+        }
         override fun setUploadLimit(bytesPerSec: Long) { calls += "upload $bytesPerSec" }
         override fun setMemoryPressure(level: Int) { calls += "pressure $level" }
         override fun close(timeoutMs: Int) {
@@ -177,6 +181,15 @@ class EngineControllerTest {
         assertEquals(ErrorCode.E_NO_SPACE, codeOf { c.select(0, MemoryPolicy()) })
         engines.single().selectError = Exception("something else")
         assertEquals(ErrorCode.E_INTERNAL, codeOf { c.select(0, MemoryPolicy()) })
+    }
+
+    @Test
+    fun `an engine that rejects news about the device does not stop the app`() = runTest {
+        val c = controller()
+        c.open(magnet)
+        engines.single().deviceError = Exception("E_INTERNAL: panic")
+        c.setNetwork(NetworkState(true, false, true, "wlan0", 4))
+        assertEquals("magnet ${magnet.uri}", engines.single().calls.last())
     }
 
     @Test

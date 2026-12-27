@@ -178,12 +178,12 @@ class StreamController(
     }
 
     private suspend fun start(file: TorrentFile, positionMs: Long, mode: CacheMode) {
-        pauseTimer?.cancel()
         player.clear()
         stream = null
         slowSinceMs = null
         startAt = file.index to positionMs
         _state.update { it.copy(stage = Stage.Playing(file), notice = null) }
+        updatePauseTimer()
         guard {
             val info = selectWithRetry(file.index, mode)
             stream = info
@@ -323,8 +323,10 @@ class StreamController(
     private fun updatePauseTimer() {
         pauseTimer?.cancel()
         if (player.playWhenReady && playing?.ended != true) return
+        // A stream that never gets going must not run all night either.
+        val limit = if (playing?.started == false) START_LIMIT else PAUSE_LIMIT
         pauseTimer = scope.launch {
-            delay(PAUSE_LIMIT)
+            delay(limit)
             val source = source ?: return@launch
             val file = playing?.file ?: (_state.value.stage as? Stage.Choosing)?.current ?: return@launch
             val point = ResumePoint(source, file.index, player.positionMs, file.name)
@@ -354,6 +356,7 @@ class StreamController(
     private companion object {
         val MEMORY_POLL = 5.seconds
         val PAUSE_LIMIT = 10.minutes
+        val START_LIMIT = 30.minutes
         val NOTICE_TIME = 8.seconds
         const val SLOW_AFTER_MS = 10_000L
         const val SLOW_BUFFER_SECONDS = 15

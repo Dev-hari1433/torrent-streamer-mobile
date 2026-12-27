@@ -113,6 +113,7 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	}
 	s.own = supportedTrackers(spec.Trackers)
 
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	cc := torrent.NewDefaultClientConfig()
 	cc.DefaultStorage = s.store
 	cc.ListenPort = cfg.ListenPort
@@ -127,6 +128,8 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	cc.EstablishedConnsPerTorrent = s.peerLimit()
 	cc.HalfOpenConnsPerTorrent = 40
 	cc.DialRateLimiter = rate.NewLimiter(30, 30)
+	cc.DialForPeerConns = false // bindDialers adds them.
+	cc.TrackerDialContext = trackerDial(s.ctx)
 	cc.StealRequestGrace = time.Second
 	cc.MaxUnverifiedBytes = 0 // The window already bounds what is in flight.
 	cc.Slogger = cfg.Logger
@@ -136,8 +139,10 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	}
 	client, err := torrent.NewClient(cc)
 	if err != nil {
+		s.cancel()
 		return nil, Errorf(Internal, "starting client: %v", err)
 	}
+	bindDialers(s.ctx, client)
 	s.client = client
 
 	spec.Trackers = s.own
@@ -151,10 +156,10 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	spec.Sources, spec.Webseeds = nil, nil
 	s.t, _, err = client.AddTorrentSpec(spec)
 	if err != nil {
+		s.cancel()
 		client.Close()
 		return nil, Errorf(BadInput, "adding torrent: %v", err)
 	}
-	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.applyNetwork()
 	s.state.to(ResolvingMeta, "OPENED")
 	s.spawn(&s.wg, s.resolve)
