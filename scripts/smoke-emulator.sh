@@ -11,15 +11,37 @@ app=io.github.devhari1433.torrentstreamer
 tools="${ANDROID_HOME:?}/cmdline-tools/latest/bin"
 adb="$ANDROID_HOME/platform-tools/adb"
 
+work=$(mktemp -d)
+emulator=
+finish() {
+  status=$?
+  if [ $status -ne 0 ]; then
+    echo "--- end of the emulator log" >&2
+    tail -40 "$work/emulator.log" >&2 || true
+  fi
+  [ -z "$emulator" ] || kill "$emulator" 2>/dev/null || true
+  rm -rf "$work"
+  exit $status
+}
+trap finish EXIT
+# avdmanager and the emulator do not agree on a default directory.
+export ANDROID_AVD_HOME="$work/avd"
+mkdir "$ANDROID_AVD_HOME"
+
 (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" >/dev/null
 echo no | "$tools/avdmanager" create avd --force --name smoke --package "$image" --device pixel_6 >/dev/null
 "$ANDROID_HOME/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+  -gpu swiftshader_indirect -memory 4096 >"$work/emulator.log" 2>&1 &
 emulator=$!
-trap 'kill $emulator 2>/dev/null || true' EXIT
 
-timeout 600 "$adb" wait-for-device
-timeout 600 "$adb" shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+"$adb" start-server
+SECONDS=0
+until [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+  kill -0 "$emulator" 2>/dev/null || { echo "error: the emulator stopped" >&2; exit 1; }
+  [ $SECONDS -lt 600 ] || { echo "error: no boot within 10 minutes" >&2; exit 1; }
+  sleep 2
+done
+echo "booted in $SECONDS s"
 echo "page size: $("$adb" shell getconf PAGE_SIZE)"
 [ "$("$adb" shell getconf PAGE_SIZE | tr -d '\r')" = 16384 ]
 
