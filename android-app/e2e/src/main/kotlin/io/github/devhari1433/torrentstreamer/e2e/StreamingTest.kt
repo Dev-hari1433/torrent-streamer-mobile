@@ -354,6 +354,33 @@ class StreamingTest {
         find(By.res("paste"))
     }
 
+    /** The pictures of the player for the README, with a landscape in place of the test card. */
+    @Test
+    fun g_pictures() {
+        view(argument("evening"))
+        awaitPlaying()
+        seek(0.3)
+        awaitPosition(45_000L..75_000L)
+        freshControls()
+        onControls { device.findObject(By.res("seek")) }
+        shot("readme-player")
+        awaitHiddenControls()
+        val finger = Finger()
+        finger.down(0.3f, 0.5f)
+        finger.move(0.6f, 0.5f)
+        find(By.res("scrub"), 5_000)
+        shot("readme-scrub")
+        finger.up()
+        awaitPlaying()
+        freshControls()
+        onControls { device.findObject(By.res("swarm"))?.click() }
+        find(By.text("Video needs"))
+        shot("readme-swarm")
+        device.pressBack()
+        press("Stop")
+        find(By.res("paste"))
+    }
+
     // The app
 
     private fun launch() = view(null)
