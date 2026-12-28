@@ -137,6 +137,9 @@ start_film() {
 }
 # Inode 0 means that the app has closed it, and only the kernel is still saying goodbye.
 sockets() { sh 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6' | awk -v uid="$uid" '$8 == uid && $10 != 0'; }
+# Android's resolver, another process, looks up names on behalf of the app. It marks its sockets
+# to the name server as the app's, and nobody can end a lookup before it times out.
+own_sockets() { sockets | awk '$3 !~ /:0035$/'; }
 services() { sh "dumpsys activity services $app" | grep ServiceRecord || true; }
 leftovers() { sh "ls -A $data/cache/torrent_stream 2>/dev/null"; }
 
@@ -157,13 +160,14 @@ swipe_away() {
 swipe_away_once() {
   local ok=0
   start_film || return 1
-  [ -n "$(sockets)" ] || { echo 'the socket check sees nothing while streaming' >&2; return 1; }
+  [ -n "$(own_sockets)" ] || { echo 'the socket check sees nothing while streaming' >&2; return 1; }
   [ -n "$(services)" ] || { echo 'the service check sees nothing while streaming' >&2; return 1; }
   remove_task || return 1
   # It takes 2 seconds on the busy emulator, and asking for it takes another one.
   until_ok 10 'the service survived the removal of the task' '[ -z "$(services)" ]' ||
     { sh "dumpsys activity services $app; dumpsys activity processes $app" | head -120 >&2; ok=1; }
-  until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; ok=1; }
+  until_ok 3 'sockets survived the removal of the task' '[ -z "$(own_sockets)" ]' || { own_sockets >&2; ok=1; }
+  until_ok 60 'name lookups go on after the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; ok=1; }
   [ -z "$(leftovers)" ] || { echo "left in the cache: $(leftovers)" >&2; ok=1; }
   return $ok
 }
