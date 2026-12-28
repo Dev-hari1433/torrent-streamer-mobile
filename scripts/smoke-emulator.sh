@@ -57,7 +57,7 @@ pids+=("$emulator")
 "$here/make-test-media.sh" "$work/media"
 (cd "$here/../go-engine" && go build -tags=nosqlite,noboltdb,nowebtorrent -o "$work/seed" ./testkit/seed)
 declare -A magnet
-for name in Film Show; do
+for name in Film Show Evening; do
   "$work/seed" "$work/media/$name" >"$work/$name.magnet" &
   pids+=($!)
   for _ in $(seq 100); do [ -s "$work/$name.magnet" ] && break; sleep 0.2; done
@@ -120,11 +120,11 @@ if [ "$sdk" -lt 29 ]; then
 fi
 
 echo '--- screens and playback'
-sh "am instrument -w -r -e film '${magnet[Film]}' -e show '${magnet[Show]}' $app.e2e/androidx.test.runner.AndroidJUnitRunner" \
+sh "am instrument -w -r -e film '${magnet[Film]}' -e show '${magnet[Show]}' -e evening '${magnet[Evening]}' $app.e2e/androidx.test.runner.AndroidJUnitRunner" \
   | tee "$out/instrumentation.txt" | grep -E '^(INSTRUMENTATION_STATUS: (test|stack)=|INSTRUMENTATION_(RESULT|CODE)|OK|FAILURES|Tests run)|AssertionError|StreamingTest\.kt' || true
 # The checks below run anyway, to report everything in one go.
 screens=0
-grep -q '^OK (6 tests)' "$out/instrumentation.txt" || screens=1
+grep -q '^OK (7 tests)' "$out/instrumentation.txt" || screens=1
 
 echo '--- nothing is left behind'
 "$adb" root >/dev/null

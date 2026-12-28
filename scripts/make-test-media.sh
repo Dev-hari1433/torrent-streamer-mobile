@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Generates the videos for the emulator test. The picture is a moving test card with a
-# clock. Needs ffmpeg with libx264 and libx265.
+# clock, and a landscape for the pictures in the README. Needs ffmpeg with libx264 and libx265.
 #
 # Usage: make-test-media.sh <output directory>
 set -euo pipefail
 
 out=${1:?usage: $0 <output directory>}
 here=$(cd "$(dirname "$0")" && pwd)
-mkdir -p "$out/Film" "$out/Show"
+mkdir -p "$out/Film" "$out/Show" "$out/Evening"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ff() { ffmpeg -nostdin -hide_banner -loglevel error -y "$@"; }
@@ -41,4 +41,8 @@ ff -f lavfi -i "$(card 640x360 30)" -c:v libx265 -preset ultrafast \
   -x265-params log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc -tag:v hvc1 "$work/base.mp4"
 python3 -I "$here/add_dolby_vision_box.py" "$work/base.mp4" "$out/Show/Show.S02E01.Profile7.mp4" 7
 python3 -I "$here/add_dolby_vision_box.py" "$work/base.mp4" "$out/Show/Show.S02E02.Profile5.mp4" 5
+# The landscape is ours, and passes by slowly.
+ff -loop 1 -framerate 24 -t 180 -i "$here/evening.jpg" -f lavfi -i 'sine=frequency=220:sample_rate=48000:duration=180' \
+  -vf 'scroll=horizontal=0.0002,crop=1280:720:900:0,format=yuv420p' -c:v libx264 -preset ultrafast -crf 20 -c:a aac \
+  "$out/Evening/Evening in the Hills.mp4"
 ls -lR "$out"
