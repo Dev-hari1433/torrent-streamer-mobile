@@ -498,4 +498,16 @@ class StreamControllerTest {
         runCurrent()
         assertNull(c.state.value.notice)
     }
+
+    @Test
+    fun `the no peers notice goes away when the rest of the film is loaded`() = test {
+        openFilm()
+        engine.events.trySend(EngineEvent.Notice("NO_PEERS"))
+        engine.telemetry.value = Telemetry(fileBytes = 100_000_000, playheadByte = 40_000_000, bufferedAheadMB = 59.0)
+        runCurrent()
+        assertEquals(Notice.NO_PEERS, c.state.value.notice)
+        engine.telemetry.value = Telemetry(fileBytes = 100_000_000, playheadByte = 40_000_000, bufferedAheadMB = 60.0)
+        runCurrent()
+        assertNull(c.state.value.notice)
+    }
 }

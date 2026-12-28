@@ -487,12 +487,14 @@ private fun noticeText(notice: Notice, stage: Stage.Playing): String = when (not
     Notice.UNSUPPORTED_AUDIO -> stringResource(R.string.notice_audio)
 }
 
+/** Not a Surface, which would keep touches from the picture underneath. */
 @Composable
-private fun NoticeBanner(notice: Notice, stage: Stage.Playing, modifier: Modifier) = Surface(
+private fun NoticeBanner(notice: Notice, stage: Stage.Playing, modifier: Modifier) = Text(
+    noticeText(notice, stage),
     modifier.safeDrawingPadding().padding(top = 72.dp, start = 24.dp, end = 24.dp).widthIn(max = 560.dp)
+        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp))
+        .padding(16.dp, 10.dp)
         .semantics { liveRegion = LiveRegionMode.Polite },
-    shape = RoundedCornerShape(12.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-) {
-    Text(noticeText(notice, stage), Modifier.padding(16.dp, 10.dp), style = MaterialTheme.typography.bodyMedium)
-}
+    color = MaterialTheme.colorScheme.onSurface,
+    style = MaterialTheme.typography.bodyMedium,
+)
