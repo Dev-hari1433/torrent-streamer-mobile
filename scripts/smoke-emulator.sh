@@ -96,6 +96,20 @@ done
 sh 'wm dismiss-keyguard'
 # The system's own message about full screen would cover the first video.
 sh 'settings put secure immersive_mode_confirmations confirmed'
+# Nor may messages about other apps cover ours. That ours stops responding is checked in the log.
+sh 'settings put global hide_error_dialogs 1'
+# Android goes on starting for a while, in which even its own screens may not respond.
+settled() {
+  local total idle before_total before_idle
+  read -r before_total before_idle < <(cpu)
+  sleep 5
+  read -r total idle < <(cpu)
+  [ $(((idle - before_idle) * 100)) -ge $(((total - before_total) * 60)) ]
+}
+cpu() { sh 'cat /proc/stat' | awk '$1 == "cpu" { for (i = 2; i <= 9; i++) t += $i; print t, $5 }'; }
+# A slow machine is no fault of the app, so the tests start in any case.
+until_ok 240 'Android is still busy, the tests start anyway' 'settled && settled' || true
+echo "ready after $SECONDS s"
 # Android 8 cannot clear the log, which only makes it longer.
 "$adb" logcat -c || true
 
@@ -110,7 +124,7 @@ sh "am instrument -w -r -e film '${magnet[Film]}' -e show '${magnet[Show]}' $app
   | tee "$out/instrumentation.txt" | grep -E '^(INSTRUMENTATION_STATUS: (test|stack)=|INSTRUMENTATION_(RESULT|CODE)|OK|FAILURES|Tests run)|AssertionError|StreamingTest\.kt' || true
 # The checks below run anyway, to report everything in one go.
 screens=0
-grep -q '^OK (4 tests)' "$out/instrumentation.txt" || screens=1
+grep -q '^OK (6 tests)' "$out/instrumentation.txt" || screens=1
 
 echo '--- nothing is left behind'
 "$adb" root >/dev/null
@@ -136,9 +150,25 @@ stop_command() {
 }
 
 swipe_away() {
+  # The order in which Android ends the activity and the service differs from time to time.
+  for _ in 1 2 3; do swipe_away_once || return 1; done
+}
+
+swipe_away_once() {
+  local ok=0
   start_film || return 1
   [ -n "$(sockets)" ] || { echo 'the socket check sees nothing while streaming' >&2; return 1; }
   [ -n "$(services)" ] || { echo 'the service check sees nothing while streaming' >&2; return 1; }
+  remove_task || return 1
+  # It takes 2 seconds on the busy emulator, and asking for it takes another one.
+  until_ok 10 'the service survived the removal of the task' '[ -z "$(services)" ]' ||
+    { sh "dumpsys activity services $app; dumpsys activity processes $app" | head -120 >&2; ok=1; }
+  until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; ok=1; }
+  [ -z "$(leftovers)" ] || { echo "left in the cache: $(leftovers)" >&2; ok=1; }
+  return $ok
+}
+
+remove_task() {
   local task
   if [ "$sdk" -ge 31 ]; then
     task=$(sh 'dumpsys activity activities' | grep -oE "Task\{[^}]*$app[^}]*" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
@@ -147,10 +177,6 @@ swipe_away() {
   fi
   [ -n "$task" ] || { echo 'the task was not found' >&2; return 1; }
   sh "am stack remove $task"
-  # It takes 2 seconds on the busy emulator, and asking for it takes another one.
-  until_ok 10 'the service survived the removal of the task' '[ -z "$(services)" ]' || return 1
-  until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; return 1; }
-  [ -z "$(leftovers)" ] || { echo "left in the cache: $(leftovers)" >&2; return 1; }
 }
 
 ready() { sh 'dumpsys media_session' | grep -A8 "package=$app" | grep -qE 'state=([A-Z]+\()?[23]'; }
@@ -182,12 +208,65 @@ no_large_files() {
   [ -z "$files" ] || { echo "$files" >&2; return 1; }
 }
 
-no_token_in_log() {
-  "$adb" logcat -d >"$out/logcat.txt"
-  ! grep -iE 'bearer [a-z0-9]' "$out/logcat.txt"
+# Android itself logs the links that this script opens, so only the lines of the app count.
+private_log() {
+  "$adb" logcat -d -v threadtime >"$out/logcat.txt"
+  local pids hashes found
+  pids=$(grep -oE "Start proc [0-9]+:$app/" "$out/logcat.txt" | grep -oE '[0-9]+' | sort -u | tr '\n' ' ')
+  [ -n "$pids" ] || { echo 'the app has no line in the log' >&2; return 1; }
+  hashes=$(printf '%s\n' "${magnet[@]}" | grep -oE 'btih:[0-9a-zA-Z]+' | cut -d: -f2 | paste -sd'|')
+  found=$(awk -v pids="$pids" 'BEGIN { split(pids, p, " "); for (i in p) own[p[i]] } $3 in own' "$out/logcat.txt" |
+    tee "$out/app-log.txt" | grep -iE "magnet:|bearer [a-z0-9]|btih|$hashes|Film\.|Show\.S|/stream/" || true)
+  echo "the app wrote $(wc -l <"$out/app-log.txt") lines"
+  [ -z "$found" ] || { echo "$found" | head >&2; return 1; }
 }
 
-no_app_crash() { ! grep -A3 'FATAL EXCEPTION' "$out/logcat.txt" | grep "Process: $app,"; }
+# Five films and five ways out, and then not one byte more than before.
+stored() { sh "find $data /sdcard/Android/data/$app -type f -not -path '*/code_cache/*' -not -name '*prof*' -exec stat -c '%s %n' {} + 2>/dev/null" | sort -k2; }
+zero_trace() {
+  local before after
+  start_film && sh "input keyevent KEYCODE_BACK" || return 1
+  sleep 3
+  before=$(stored)
+  for i in 1 2 3 4 5; do
+    start_film || return 1
+    if [ $((i % 2)) = 0 ]; then sh 'input keyevent KEYCODE_BACK'; else remove_task || return 1; fi
+    until_ok 10 'the film did not end' '! playing' || return 1
+  done
+  sleep 2
+  after=$(stored)
+  echo 'stored after all films:'
+  sed "s|$data/||; s|^|  |" <<<"$after"
+  [ "$before" = "$after" ] || { diff <(echo "$before") <(echo "$after") >&2; return 1; }
+}
+
+# The signals of Android for memory that runs out. The film has to go on.
+memory_pressure() {
+  start_film || return 1
+  for level in RUNNING_LOW RUNNING_CRITICAL; do
+    sh "am send-trim-memory $app $level" || true
+    sleep 4
+    playing || { echo "the film ended at $level" >&2; return 1; }
+  done
+}
+
+wifi() { sh "svc wifi $1"; }
+changing_network() {
+  start_film || return 1
+  for _ in 1 2 3; do wifi disable; sleep 2; wifi enable; sleep 3; done
+  if [ "$sdk" -ge 30 ]; then
+    sh 'cmd connectivity airplane-mode enable'; sleep 3; sh 'cmd connectivity airplane-mode disable'
+  fi
+  # Android needs a while to be back. The far end of the film is not in the buffer.
+  sleep 15
+  sh 'input keyevent KEYCODE_MEDIA_FAST_FORWARD'
+  until_ok 60 'the film did not go on after the changes' playing
+}
+
+no_app_crash() {
+  ! grep -A3 'FATAL EXCEPTION' "$out/logcat.txt" | grep "Process: $app," &&
+    ! grep -E "ANR in $app( |\$)" "$out/logcat.txt"
+}
 
 failed=$screens
 check() { # <function> <what it shows>
@@ -198,8 +277,11 @@ check swipe_away 'swiping the app away ends the service, the sockets and the cac
 check leave_while_loading 'a stream survives leaving the app while it loads'
 check crash 'the first start after a crash cleans the cache'
 check no_large_files 'no large file is left'
-check no_token_in_log 'the token is not in the log'
-check no_app_crash 'the app did not crash'
+check memory_pressure 'a film survives a shortage of memory'
+check changing_network 'a film survives quick changes of the network and flight mode'
+check zero_trace 'repeated films leave nothing behind'
+check private_log 'no link, token, address or title is in the log'
+check no_app_crash 'the app did not crash and always responded'
 [ $screens = 0 ] || echo 'error: the tests of the screens failed, see above' >&2
 [ $failed = 0 ] || exit 1
 echo PASS

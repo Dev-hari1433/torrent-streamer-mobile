@@ -2,6 +2,7 @@ package io.github.devhari1433.torrentstreamer.ui
 
 import io.github.devhari1433.torrentstreamer.engine.TorrentFile
 import java.util.Locale
+import kotlin.math.abs
 
 /** 1 MB is 1,000,000 bytes, as in the engine. */
 fun formatBytes(bytes: Long): String = when {
@@ -17,6 +18,11 @@ fun formatTime(ms: Long): String {
     return if (s >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
     else String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60)
 }
+
+/** For example "+01:25" or "-00:10". */
+fun formatDelta(ms: Long): String = (if (ms < 0) "-" else "+") + String.format(
+    Locale.ROOT, "%02d:%02d", abs(ms) / 60_000, abs(ms) / 1000 % 60,
+)
 
 private val MAGNET = Regex("""magnet:\?\S*xt=urn:bt(ih|mh):[0-9A-Za-z]+\S*""", RegexOption.IGNORE_CASE)
 private val INFOHASH = Regex("""[0-9a-fA-F]{40}|[A-Za-z2-7]{32}""")

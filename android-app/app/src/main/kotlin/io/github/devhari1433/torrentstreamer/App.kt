@@ -25,7 +25,7 @@ class App : Application() {
     val engine by lazy {
         EngineController(GoBinding, engineDispatcher, processScope) {
             val settings = settings.settings.first()
-            EngineConfig(cacheDir.path, settings.trackers, settings.uploadBytesPerSec)
+            EngineConfig(cacheDir.path, settings.trackers, settings.uploadBytesPerSec, enableUtp = settings.utp)
         }
     }
 

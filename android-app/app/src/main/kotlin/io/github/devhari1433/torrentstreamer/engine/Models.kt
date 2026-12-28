@@ -21,8 +21,8 @@ data class EngineConfig(
     val enableDht: Boolean = true,
     val enablePex: Boolean = true,
     val enableLsd: Boolean = true,
-    val maxPeersUnmetered: Int = 100,
-    val maxPeersMetered: Int = 45,
+    val enableUtp: Boolean = true,
+    val maxPeers: Int = 160,
     val telemetryIntervalMs: Int = 1000,
     // The library logs infohashes.
     val logLevel: String = "off",
@@ -45,8 +45,8 @@ data class MemoryPolicy(
 @Serializable
 data class NetworkState(
     val connected: Boolean,
-    val metered: Boolean,
     val downloadsAllowed: Boolean,
+    val uploadPaused: Boolean,
     val interfaceName: String,
     val generation: Long,
 )
@@ -105,6 +105,11 @@ data class Telemetry(
     val peersConnected: Int = 0,
     val seedersConnected: Int = 0,
     val peersKnown: Int = 0,
+    val peersTcp: Int = 0,
+    val peersUtp: Int = 0,
+    /** Peers that send data now, and peers that refuse to for the moment. */
+    val peersActive: Int = 0,
+    val peersChoked: Int = 0,
     val prebufferPct: Int = 0,
     val cacheUsedMB: Double = 0.0,
     val cacheCapMB: Double = 0.0,
@@ -114,6 +119,10 @@ data class Telemetry(
     val downloadedMB: Double = 0.0,
     val wastedMB: Double = 0.0,
     val hashFailures: Long = 0,
+    /** The speed at which checked pieces arrive in the cache. */
+    val ringFillMBps: Double = 0.0,
+    /** The longest time that the player waited for one piece since the last report. */
+    val blockingWaitMs: Long = 0,
     val pieceMap: PieceMap = PieceMap(),
 ) {
     @Serializable

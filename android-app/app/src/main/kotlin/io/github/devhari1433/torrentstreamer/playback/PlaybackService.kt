@@ -35,11 +35,13 @@ class PlaybackService : MediaSessionService() {
     private lateinit var streamPlayer: ExoStreamPlayer
     private lateinit var session: MediaSession
     private lateinit var multicast: WifiManager.MulticastLock
+    private lateinit var wifi: WifiManager.WifiLock
     private lateinit var controller: StreamController
 
     inner class LocalBinder : Binder() {
         val controller get() = this@PlaybackService.controller
         val player: Player get() = streamPlayer.exo
+        val subtitleDelayMs get() = streamPlayer.subtitleDelayMs
         val setScrubbing: (Boolean) -> Unit = { streamPlayer.exo.isScrubbingModeEnabled = it }
     }
 
@@ -63,7 +65,12 @@ class PlaybackService : MediaSessionService() {
             override fun onForegroundServiceStartNotAllowedException() = streamPlayer.exo.pause()
         })
         // Finding peers on the same Wi-Fi uses multicast, which Android filters out by default.
-        multicast = getSystemService(WifiManager::class.java).createMulticastLock("peers")
+        val wifiManager = getSystemService(WifiManager::class.java)
+        multicast = wifiManager.createMulticastLock("peers").apply { setReferenceCounted(false) }
+        // Wi-Fi saves power by sleeping between packets, which costs speed. Media3 prevents that
+        // only during playback, but the start buffer and a refill need it as well.
+        @Suppress("DEPRECATION") // The new mode works only while the screen is on.
+        wifi = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "stream")
             .apply { setReferenceCounted(false) }
         controller = StreamController(
             app.engine, streamPlayer, network.connection, app.settings.settings, DeviceMemory(this), scope,
@@ -80,8 +87,10 @@ class PlaybackService : MediaSessionService() {
             // Only started services are told when the user swipes the app away.
             startService(Intent(this, PlaybackService::class.java))
             multicast.acquire()
+            wifi.acquire()
         } else {
             multicast.release()
+            wifi.release()
             stopSelf()
         }
     }
@@ -125,6 +134,7 @@ class PlaybackService : MediaSessionService() {
     private fun finishTeardown() {
         runBlocking { (application as App).engine.stop() }
         if (multicast.isHeld) multicast.release()
+        if (wifi.isHeld) wifi.release()
     }
 
     /**

@@ -9,15 +9,20 @@ enum class Recovery { TRY_AGAIN, WITHOUT_SOUND, GIVE_UP }
  */
 class RecoveryPolicy {
     private var lastTryMs: Long? = null
+    private var tries = 0
 
     /**
      * @param sound true if the sound caused the error and is not off already.
      * @param lasting true if the same error is certain to come again.
+     * @param taken true if Android gave the decoder to another app. That says nothing about
+     * the film, and can happen several times while the user switches between apps.
      */
-    fun next(sound: Boolean, lasting: Boolean, nowMs: Long): Recovery {
+    fun next(sound: Boolean, lasting: Boolean, nowMs: Long, taken: Boolean = false): Recovery {
         val last = lastTryMs
+        if (last == null || nowMs - last > CALM_MS) tries = 0
         return when {
-            !lasting && (last == null || nowMs - last > CALM_MS) -> {
+            !lasting && tries < (if (taken) TRIES_IF_TAKEN else 1) -> {
+                tries++
                 lastTryMs = nowMs
                 Recovery.TRY_AGAIN
             }
@@ -28,10 +33,12 @@ class RecoveryPolicy {
 
     fun reset() {
         lastTryMs = null
+        tries = 0
     }
 
     private companion object {
         const val CALM_MS = 60_000L
+        const val TRIES_IF_TAKEN = 5
     }
 }
 

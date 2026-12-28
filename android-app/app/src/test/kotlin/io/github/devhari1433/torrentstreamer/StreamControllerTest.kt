@@ -244,7 +244,7 @@ class StreamControllerTest {
         runCurrent()
         assertTrue("open" in engine.calls)
         assertEquals(Waiting.NONE, c.state.value.waiting)
-        assertTrue(engine.networks.last().run { downloadsAllowed && metered })
+        assertTrue(engine.networks.last().downloadsAllowed)
 
         // The permission is for one stream.
         c.open(magnet)
@@ -303,13 +303,39 @@ class StreamControllerTest {
     }
 
     @Test
-    fun `high upload limits apply on wifi only`() = test {
-        settings.value = Settings(uploadBytesPerSec = 2048 * 1024)
-        runCurrent()
-        assertEquals(2048L * 1024, engine.uploadLimit)
+    fun `always allowing mobile data answers the question for good`() = test {
+        playFilm()
         connection.value = cellular
         runCurrent()
-        assertEquals(256L * 1024, engine.uploadLimit)
+        assertEquals(Waiting.PERMISSION, c.state.value.waiting)
+        settings.value = settings.value.copy(mobileData = true)
+        runCurrent()
+        assertEquals(Waiting.NONE, c.state.value.waiting)
+        for (next in listOf(wifi.copy(generation = 3), cellular.copy(generation = 4))) {
+            val before = engine.networks.size
+            connection.value = next
+            runCurrent()
+            assertEquals(Waiting.NONE, c.state.value.waiting)
+            assertTrue(engine.networks.drop(before).all { it.connected && it.downloadsAllowed && !it.uploadPaused })
+            assertEquals(next.generation, engine.networks.last().generation)
+        }
+        assertEquals(Stage.Playing(film, started = true), stage)
+    }
+
+    @Test
+    fun `uploads go on on mobile data unless the user turns them off`() = test {
+        settings.value = Settings(uploadBytesPerSec = 2048 * 1024, mobileData = true)
+        connection.value = cellular
+        runCurrent()
+        assertEquals(2048L * 1024, engine.uploadLimit)
+        assertEquals(false, engine.networks.last().uploadPaused)
+        settings.value = settings.value.copy(uploadOnMobileData = false)
+        runCurrent()
+        assertEquals(true, engine.networks.last().uploadPaused)
+        connection.value = wifi.copy(generation = 3)
+        runCurrent()
+        assertEquals(false, engine.networks.last().uploadPaused)
+        assertEquals(2048L * 1024, engine.uploadLimit)
     }
 
     // Memory

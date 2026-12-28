@@ -70,6 +70,10 @@ private fun StatsBody(t: Telemetry) {
     Stat(R.string.stats_peers, t.peersConnected.toString())
     Stat(R.string.stats_seeders, t.seedersConnected.toString())
     Stat(R.string.stats_known, t.peersKnown.toString())
+    Stat(R.string.stats_transport, stringResource(R.string.stats_pair, t.peersTcp, t.peersUtp))
+    Stat(R.string.stats_active, t.peersActive.toString())
+    Stat(R.string.stats_choked, t.peersChoked.toString())
+    Stat(R.string.stats_wait, stringResource(R.string.stats_wait_value, t.blockingWaitMs.toInt()))
     Stat(R.string.stats_prebuffer, "${t.prebufferPct}%")
     val ahead = t.bufferedAheadMB.toInt()
     val seconds = t.requiredMBps?.takeIf { it > 0 }?.let { (t.bufferedAheadMB / it).toInt() }
@@ -80,6 +84,7 @@ private fun StatsBody(t: Telemetry) {
     )
     Stat(R.string.stats_cache, stringResource(R.string.stats_cache_value, t.cacheUsedMB.toInt(), t.cacheCapMB.toInt()))
     ProgressLine(if (t.cacheCapMB > 0) (t.cacheUsedMB / t.cacheCapMB).toFloat() else 0f)
+    Stat(R.string.stats_fill, formatRate(t.ringFillMBps))
     Stat(R.string.stats_downloaded, stringResource(R.string.stats_mb, t.downloadedMB.toInt()))
     Stat(R.string.stats_wasted, stringResource(R.string.stats_mb, t.wastedMB.toInt()))
     Stat(R.string.stats_failures, t.hashFailures.toString())

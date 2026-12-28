@@ -19,7 +19,13 @@ import (
 const (
 	defaultMetaTimeout = 60 * time.Second
 	stopLimit          = 3 * time.Second
-	boostedPeers       = 120
+	boostedPeers       = 200
+
+	// Many addresses from trackers and the DHT never answer. Trying many at once, and giving
+	// up on each soon, finds the peers that do within seconds.
+	halfOpen       = 100
+	dialsPerSecond = 60
+	dialTimeout    = 6 * time.Second
 )
 
 // Config is fixed for the life of a session.
@@ -28,9 +34,9 @@ type Config struct {
 	ListenPort        int
 	Trackers          []string // used in addition to the torrent's own, unless it is private
 	DHT, PEX, LSD     bool
+	UTP               bool
 	Upload            *rate.Limiter
-	MaxPeersUnmetered int
-	MaxPeersMetered   int
+	MaxPeers          int
 	TelemetryInterval time.Duration
 	Logger            *slog.Logger
 	// MetaTimeout defaults to 60 seconds.
@@ -44,8 +50,8 @@ type Config struct {
 // Network is the state of the device's default network.
 type Network struct {
 	Connected        bool   `json:"connected"`
-	Metered          bool   `json:"metered"`
 	DownloadsAllowed bool   `json:"downloadsAllowed"`
+	UploadPaused     bool   `json:"uploadPaused"`
 	InterfaceName    string `json:"interfaceName"`
 	Generation       int64  `json:"generation"`
 }
@@ -126,11 +132,18 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	cc.DisableWebseeds = true
 	cc.UploadRateLimiter = cfg.Upload
 	cc.EstablishedConnsPerTorrent = s.peerLimit()
-	cc.HalfOpenConnsPerTorrent = 40
-	cc.DialRateLimiter = rate.NewLimiter(30, 30)
+	cc.HalfOpenConnsPerTorrent = halfOpen
+	cc.TotalHalfOpenConns = 2 * halfOpen
+	cc.DialRateLimiter = rate.NewLimiter(dialsPerSecond, halfOpen)
+	cc.NominalDialTimeout = dialTimeout
+	cc.DisableUTP = !cfg.UTP
+	cc.ListenPacket = listenPacket
+	// Without this the library stops sending to a peer that is 100 KiB behind, and most peers
+	// are leechers that serve only those who serve them. It also makes no connections while it
+	// wants no data, which is so until the user has picked a file, and when the ring is full.
+	cc.Seed = true
 	cc.DialForPeerConns = false // bindDialers adds them.
 	cc.TrackerDialContext = trackerDial(s.ctx)
-	cc.StealRequestGrace = time.Second
 	cc.MaxUnverifiedBytes = 0 // The window already bounds what is in flight.
 	cc.Slogger = cfg.Logger
 	s.owed.register(&cc.Callbacks)
@@ -259,12 +272,9 @@ func (s *Session) fail(c Code) {
 }
 
 func (s *Session) peerLimit() int {
-	n := s.cfg.MaxPeersUnmetered
+	n := s.cfg.MaxPeers
 	if s.boost {
 		n = max(n, boostedPeers)
-	}
-	if s.net.Metered {
-		n = s.cfg.MaxPeersMetered
 	}
 	switch {
 	case s.pressure >= 2:
@@ -290,13 +300,7 @@ func (s *Session) SetNetwork(n Network) {
 	if !moved || !n.Connected {
 		return
 	}
-	// Sockets of the old network are dead but would take minutes to time out. The library
-	// forgets a peer when its connection closes, so the peers are added again.
-	known := s.t.KnownSwarm()
-	for _, c := range s.t.PeerConns() {
-		c.Close()
-	}
-	s.t.AddPeers(known)
+	s.spawn(&s.wg, s.handover)
 	s.t.Reannounce()
 	if info := s.t.Info(); info != nil && isPrivate(info) {
 		return
@@ -319,6 +323,7 @@ func (s *Session) SetNetwork(n Network) {
 func (s *Session) applyNetwork() {
 	s.mu.Lock()
 	allow := s.net.Connected && s.net.DownloadsAllowed
+	upload := allow && !s.net.UploadPaused
 	limit := s.peerLimit()
 	isOpen := false
 	select {
@@ -337,6 +342,11 @@ func (s *Session) applyNetwork() {
 		s.t.AllowDataDownload()
 	} else {
 		s.t.DisallowDataDownload()
+	}
+	if upload {
+		s.t.AllowDataUpload()
+	} else {
+		s.t.DisallowDataUpload()
 	}
 	s.t.SetMaxEstablishedConns(limit)
 }

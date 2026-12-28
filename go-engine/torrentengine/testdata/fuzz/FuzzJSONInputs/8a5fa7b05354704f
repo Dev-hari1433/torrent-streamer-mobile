@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"00000aa\":\"00\",\"aaaaaaaa0aaaaaa\":0,\"aaaaa000000a0aa\":true,\"enableLsd\":true,\"enablePex\":true,\"logaaaaa\":\"000\",\"telemetryIntervalMs\":100}")

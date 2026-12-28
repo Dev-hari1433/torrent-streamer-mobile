@@ -23,7 +23,7 @@ import (
 
 const (
 	readHeaderTimeout = 5 * time.Second
-	copyBufferSize    = 64 << 10
+	copyBufferSize    = 256 << 10
 )
 
 // ErrBind means the loopback listener could not be created.

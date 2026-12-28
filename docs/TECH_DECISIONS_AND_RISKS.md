@@ -11,7 +11,7 @@ Status: approved on 27 December 2026. Versions checked on 27 December 2026 again
 | Component | Version | Checked | Rationale |
 |---|---|---|---|
 | Go | **1.26.12** | Built | `anacrolix/torrent` v1.66.2 requires at least 1.26.12, so this is the only release that fits both the library and the requested 1.24 to 1.26 range |
-| `anacrolix/torrent` | **v1.66.2** | Built, prototyped | Newest release. The ring-store rules were checked against this exact source |
+| `anacrolix/torrent` | **v1.66.2**, patched copy | Built, prototyped | The ring-store rules were checked against this exact source. See decision D7 |
 | `golang.org/x/mobile` | **v0.0.0-20261210021432-8278c22f72ca** | Built | It has no tagged releases, so the commit is pinned as a Go tool dependency |
 | Android NDK | **r28c (28.2.13676358)** | Built | Last r28 release; 16 KB alignment by default |
 | Go build tags | `nosqlite,noboltdb,nowebtorrent` | Built | See decision D3 |
@@ -34,6 +34,7 @@ Status: approved on 27 December 2026. Versions checked on 27 December 2026 again
 | `datastore-preferences` | **1.2.1** | Built | |
 | Coroutines | **1.11.0** | Built | |
 | `kotlinx-serialization-json` | **1.11.0** | Built | |
+| Guava | **33.8.0-android** | Built | Raised from the 33.3.1 that Media3 asks for, because of GHSA-xxph-c9ww-hj94 |
 | Tests: `junit`, `kotlinx-coroutines-test` | **4.13.2**, **1.11.0** | Built | |
 | Emulator tests: `androidx.test:runner`, `androidx.test.ext:junit`, `uiautomator` | **1.7.0**, **1.3.0**, **2.3.0** | Built | |
 
@@ -95,6 +96,16 @@ A custom Media3 `DataSource` calling Go directly would avoid the local port but 
 
 ARCHITECTURE section 6. Literal 2 to 5% plus 2% of an 80 GB file is 3.2 to 5.6 GB, which cannot fit a 350 MB ring.
 
+### D7. A patched copy of the torrent library
+
+In the first phone test films stopped again and again on a 300 Mbit/s line. The cause was in the library: it asked a peer for more only once everything it had asked for before had arrived. At 50 ms and 1 MiB pieces, one peer gave 17 MB/s in a simulation; with the change it gives 146 MB/s. No setting changes that.
+
+The engine therefore builds from a copy in `go-engine/third_party/torrent` with the changes that `PATCHES.md` there lists. `scripts/torrent-library.sh check` runs in CI and proves that the copy is upstream plus `torrent.patch`, and nothing else. Cost: an update of the library means applying the patch again. The licence (MPL-2.0) asks for the changed files to be public, which they are here.
+
+### D8. One small and one universal APK
+
+Phones get an APK with only `arm64-v8a` (18.6 MB); the universal one adds `x86_64` for emulators and Chromebooks (35.5 MB). 32-bit phones are not supported by the engine, so the 32-bit decoder is left out, and Android refuses the installation there instead of letting the app crash.
+
 ## 3. Risk register
 
 Likelihood and impact are rated Low, Medium or High before mitigation.
@@ -110,7 +121,7 @@ File size does not drive memory use here; the ring does. The danger is ring, cod
 | Automatic DISK mode | Under 1.5 GiB available, low-RAM devices, or after a previous memory kill |
 | Learn from exits | At start, read `ApplicationExitInfo`. `REASON_LOW_MEMORY`, `REASON_MEMORY_LIMITER`, or `REASON_OTHER` with a description containing `MemoryLimiter` forces DISK for the next streams. Only kills in the last 7 days while the app was in use count, as Android kills cached apps for memory all the time |
 | Ring outside the Go heap | No garbage-collector over-allocation |
-| Small ExoPlayer buffer | 32 MiB instead of 125 MiB |
+| Small ExoPlayer buffer | 32 MiB, or 64 MiB with 6 GB of memory or more, instead of 125 MiB |
 | Pressure levels 1 to 3 | ARCHITECTURE section 8.3, using polling because Android 14 to 17 do not deliver the running-app `onTrimMemory` levels |
 | Foreground media service | Lowers kill priority while playing |
 
@@ -200,7 +211,7 @@ Likelihood **Low**, impact **High**. Go cannot recover a panic in another gorout
 
 ### R8. Upstream changes break the storage rules
 
-Likelihood **Medium**, impact **High**. Rules S1 to S9 in ARCHITECTURE section 5.5 rely on behaviour the library does not promise. Mitigation: exact pin, and a loopback-swarm test suite that must pass before any upgrade.
+Likelihood **Medium**, impact **High**. Rules S1 to S9 in ARCHITECTURE section 5.5 rely on behaviour the library does not promise. Mitigation: exact pin, and a loopback-swarm test suite that must pass before any upgrade. Since Phase 3 the library is a patched copy (D7), which adds work to an upgrade. Known vulnerabilities in it are looked up by `scripts/audit-dependencies.py`, as `govulncheck` cannot see its version.
 
 ### R9. Distribution, legal use and privacy
 

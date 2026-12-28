@@ -185,9 +185,13 @@ func arrange(plan ringstore.Plan, file ringstore.Range, pos int, starting bool, 
 	return l, pos
 }
 
+// hurryBytes is how much after the playhead gets the band whose late blocks are requested again
+// from faster peers.
+const hurryBytes = 16 << 20
+
 // priorities assigns the bands of ARCHITECTURE section 6. The library orders pieces of
 // equal priority by rarity, so narrow bands near the playhead keep downloads in order.
-func priorities(l layout, verified func(int) bool) map[int]types.PiecePriority {
+func priorities(l layout, pieceLength int64, verified func(int) bool) map[int]types.PiecePriority {
 	out := map[int]types.PiecePriority{}
 	for _, r := range l.extra {
 		for p := r.Begin; p < r.End; p++ {
@@ -200,7 +204,8 @@ func priorities(l layout, verified func(int) bool) map[int]types.PiecePriority {
 	} else {
 		out[l.blocking] = types.PiecePriorityNow
 	}
-	middle := 4 + (l.forward.End-start)/4
+	near := max(2, min(int(hurryBytes/pieceLength), (l.forward.End-start)/4))
+	middle := near + 1 + (l.forward.End-start)/4
 	n := 0
 	for p := start; p < l.forward.End; p++ {
 		if verified(p) {
@@ -213,7 +218,7 @@ func priorities(l layout, verified func(int) bool) map[int]types.PiecePriority {
 			prio = types.PiecePriorityNow
 		case n <= 1:
 			prio = types.PiecePriorityNext
-		case n <= 3:
+		case n <= near:
 			prio = types.PiecePriorityReadahead
 		case n < middle:
 			prio = types.PiecePriorityHigh
@@ -237,7 +242,7 @@ func (s *Scheduler) pass() {
 		s.plan = s.plan.WithSlots(shrinkTo)
 	}
 	l, center := arrange(s.plan, s.cfg.File, pos, starting, aux, trailing, s.center)
-	next := priorities(l, s.cfg.Store.Verified)
+	next := priorities(l, s.plan.PieceLength, s.cfg.Store.Verified)
 
 	// 1. Stop requesting pieces that leave, before their slots go.
 	for p := range s.prios {

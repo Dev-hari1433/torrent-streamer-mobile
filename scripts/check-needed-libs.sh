@@ -19,12 +19,15 @@ for file in "$@"; do
   dir="$work/$((n += 1))"
   mkdir "$dir"
   unzip -q "$file" '*.so' -d "$dir"
-  for abi in arm64-v8a x86_64; do
+  abis=$(find "$dir" -name '*.so' -printf '%h\n' | xargs -rn1 basename | sort -u)
+  # Every phone has this one.
+  [[ $abis == *arm64-v8a* ]] || { echo "FAIL $file: no libraries for arm64-v8a"; bad=1; }
+  all=$(find "$dir" -name '*.so' -printf '%f\n' | sort -u)
+  for abi in $abis; do
     libs=$(find "$dir" -path "*/$abi/*.so" | sort)
-    if [ -z "$libs" ]; then
-      echo "FAIL $file: no libraries for $abi"
-      bad=1
-    fi
+    # Android installs the file wherever one library fits, and the others would be missing.
+    missing=$(comm -23 <(echo "$all") <(xargs -n1 basename <<<"$libs" | sort))
+    [ -z "$missing" ] || { echo "FAIL $abi has no" $missing; bad=1; }
     for lib in $libs; do
       extra=
       for need in $(readelf -dW "$lib" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do

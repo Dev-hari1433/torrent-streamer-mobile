@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -84,8 +86,8 @@ type harness struct {
 
 func testConfig(t testing.TB, rec *recorder) Config {
 	return Config{
-		CacheDir: t.TempDir(), Upload: rate.NewLimiter(rate.Inf, 1<<20), PEX: true,
-		MaxPeersUnmetered: 100, MaxPeersMetered: 45, TelemetryInterval: 200 * time.Millisecond,
+		CacheDir: t.TempDir(), Upload: rate.NewLimiter(rate.Inf, 1<<20), PEX: true, UTP: true,
+		MaxPeers: 100, TelemetryInterval: 200 * time.Millisecond,
 		Logger: slog.New(slog.DiscardHandler), Emit: rec.emit,
 		Tune: func(c *torrent.ClientConfig) {
 			l := testkit.ClientConfig()
@@ -96,8 +98,15 @@ func testConfig(t testing.TB, rec *recorder) Config {
 
 func openTest(t testing.TB, c *testkit.Content, peers []torrent.PeerInfo) *harness {
 	t.Helper()
+	return openWith(t, c, peers, func(*Config) {})
+}
+
+func openWith(t testing.TB, c *testkit.Content, peers []torrent.PeerInfo, change func(*Config)) *harness {
+	t.Helper()
 	h := &harness{t: t, c: c, rec: &recorder{added: make(chan struct{}, 1)}}
-	s, err := OpenTorrent(testConfig(t, h.rec), online, c.TorrentBytes(t))
+	cfg := testConfig(t, h.rec)
+	change(&cfg)
+	s, err := OpenTorrent(cfg, online, c.TorrentBytes(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,13 +401,8 @@ func TestDownloadsInOrder(t *testing.T) {
 		}
 	}
 	t.Log(order)
-	// The first three bands hold pieces 0 to 3.
-	first := slices.Sorted(slices.Values(order[:4]))
-	if !slices.Equal(first, []int{0, 1, 2, 3}) {
-		t.Errorf("the near bands did not finish first: %v", order)
-	}
-	// Requests already queued at a peer cannot be reordered. A queue holds about a
-	// second of data, which is 12 pieces here.
+	// Requests already queued at a peer cannot be reordered, and these seeders answer them in
+	// any order. A queue holds 0.4 seconds of data, which is 5 pieces here.
 	for i, p := range order {
 		if i-p > 12 {
 			t.Errorf("piece %d completed at position %d", p, i)
@@ -472,7 +476,7 @@ func TestPauseAndResumeDownloads(t *testing.T) {
 	h := openTest(t, c, testkit.Seed(t, c, testkit.Faults{}))
 	h.selectFile(0, plenty)
 	h.read(0, 9*mib)
-	h.SetNetwork(Network{Connected: true, Metered: true, Generation: 1})
+	h.SetNetwork(Network{Connected: true, Generation: 1})
 	done := make(chan time.Duration, 1)
 	go func() { done <- h.read(300*mib, mib) }()
 	select {
@@ -480,7 +484,7 @@ func TestPauseAndResumeDownloads(t *testing.T) {
 		t.Fatal("got data while downloads were not allowed")
 	case <-time.After(500 * time.Millisecond):
 	}
-	h.SetNetwork(Network{Connected: true, Metered: true, DownloadsAllowed: true, Generation: 1})
+	h.SetNetwork(online)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -488,22 +492,145 @@ func TestPauseAndResumeDownloads(t *testing.T) {
 	}
 }
 
-func TestNetworkChangeReconnects(t *testing.T) {
-	testkit.CheckLeaks(t)
-	c := film(t, 1*mib, 600*mib)
-	peers := testkit.Seed(t, c, testkit.Faults{})
-	h := openTest(t, c, peers)
-	h.selectFile(0, plenty)
-	h.read(0, 9*mib)
-	old := h.Session.t.PeerConns()
-	n := online
-	n.Generation = 2
-	h.SetNetwork(n)
-	h.read(300*mib, mib)
-	for _, p := range h.Session.t.PeerConns() {
-		if slices.Contains(old, p) {
-			t.Error("kept a connection of the old network")
+// phone relays connections of the engine to one peer. A new connection gets no data for a
+// while, like one to a real peer that has not made room yet.
+type phone struct {
+	net.Listener
+	mu   sync.Mutex
+	gone chan struct{} // closed when the present network goes away
+}
+
+func relay(t testing.TB, i int, to fmt.Stringer, patience time.Duration) *phone {
+	t.Helper()
+	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.3.%d:0", i+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &phone{Listener: l, gone: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	t.Cleanup(func() { cancel(); l.Close(); wg.Wait() })
+	first := true
+	wg.Go(func() {
+		for {
+			a, err := l.Accept()
+			if err != nil {
+				return
+			}
+			b, err := net.Dial("tcp4", to.String())
+			if err != nil {
+				a.Close()
+				continue
+			}
+			p.mu.Lock()
+			gone, wait := p.gone, patience
+			p.mu.Unlock()
+			if first {
+				wait = 0
+			}
+			first = false
+			stop := context.AfterFunc(ctx, func() { a.Close(); b.Close() })
+			for _, way := range [][2]net.Conn{{a, b}, {b, a}} {
+				wg.Go(func() {
+					defer stop()
+					defer a.Close()
+					defer b.Close()
+					buf := make([]byte, 32<<10)
+					time.Sleep(wait)
+					for {
+						n, err := way[0].Read(buf)
+						select {
+						case <-gone:
+							// A dead network says nothing, not even that it is dead.
+							n = 0
+						default:
+						}
+						if n > 0 {
+							if _, err := way[1].Write(buf[:n]); err != nil {
+								return
+							}
+						}
+						if err != nil {
+							return
+						}
+					}
+				})
+			}
 		}
+	})
+	return p
+}
+
+// loseNetwork makes every present connection silent.
+func (p *phone) loseNetwork() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	close(p.gone)
+	p.gone = make(chan struct{})
+}
+
+// The film goes on when the phone changes between Wi-Fi and mobile data, whether the old
+// network still works for a while or not.
+func TestNetworkChange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lost            bool
+		patience, pause time.Duration
+	}{
+		// The old connections cover the time that the new ones need. A connection that closes
+		// still costs a moment, as its blocks go to the end of the queue of another peer.
+		"old network still works": {false, 2 * time.Second, 1200 * time.Millisecond},
+		"old network is gone":     {true, 300 * time.Millisecond, 2500 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testkit.CheckLeaks(t)
+			c := film(t, 1*mib, 900*mib)
+			var phones []*phone
+			var peers []torrent.PeerInfo
+			slow := testkit.Faults{UploadBytesPerSec: 5 * mib}
+			for i, p := range testkit.Seed(t, c, slow, slow, slow, slow) {
+				ph := relay(t, i, p.Addr, tc.patience)
+				phones = append(phones, ph)
+				peers = append(peers, torrent.PeerInfo{Addr: ph.Addr()})
+			}
+			h := openTest(t, c, peers)
+			h.selectFile(0, plenty)
+			// Read as fast as it comes, so that no buffer hides a pause.
+			r := h.stream(0)
+			b := make([]byte, 64<<10)
+			longest := func(d time.Duration) (pause time.Duration, n int) {
+				for start := time.Now(); time.Since(start) < d; n += len(b) {
+					before := time.Now()
+					if _, err := io.ReadFull(r, b); err != nil {
+						t.Fatal(err)
+					}
+					pause = max(pause, time.Since(before))
+				}
+				return pause, n
+			}
+			longest(3 * time.Second)
+			old := h.Session.t.PeerConns()
+			if tc.lost {
+				for _, p := range phones {
+					p.loseNetwork()
+				}
+			}
+			n := online
+			n.Generation = 2
+			h.SetNetwork(n)
+			pause, got := longest(7 * time.Second)
+			t.Logf("longest pause %v, then %.1f MB/s", pause.Round(time.Millisecond), float64(got)/7e6)
+			if pause > tc.pause {
+				t.Errorf("the film got nothing for %v", pause)
+			}
+			if _, n := longest(2 * time.Second); n < 24*mib {
+				t.Errorf("only %d MiB in 2 seconds on the new network", n/mib)
+			}
+			for _, p := range h.Session.t.PeerConns() {
+				if slices.Contains(old, p) {
+					t.Error("kept a connection of the old network")
+				}
+			}
+		})
 	}
 }
 
@@ -686,12 +813,81 @@ func TestStopFromEveryState(t *testing.T) {
 	h = openTest(t, c, seeds)
 	h.selectFile(0, plenty)
 	h.read(0, 9*mib)
+	h.await(Streaming)
 	stop("STREAMING", h)
 	h = openTest(t, c, seeds)
 	h.selectFile(0, plenty)
 	h.read(0, 9*mib)
+	h.await(Streaming)
 	h.SetNetwork(Network{})
 	blocked(h, 400*mib)
 	h.await(Seeking)
 	stop("SEEKING", h)
+}
+
+// A peer that offers both gets TCP, and uTP still reaches a peer that has nothing else.
+func TestTCPBeforeUTP(t *testing.T) {
+	c := film(t, 1*mib, 500*mib)
+	both := testkit.Faults{Tune: func(c *torrent.ClientConfig) { c.DisableUTP = false }}
+	only := testkit.Faults{Tune: func(c *torrent.ClientConfig) { c.DisableUTP, c.DisableTCP = false, true }}
+	for _, utp := range []bool{true, false} {
+		t.Run(fmt.Sprint(utp), func(t *testing.T) {
+			testkit.CheckLeaks(t)
+			h := openWith(t, c, testkit.Seed(t, c, both, only), func(c *Config) {
+				c.UTP = utp
+				tune := c.Tune
+				c.Tune = func(cc *torrent.ClientConfig) { tune(cc); cc.DisableUTP = !utp }
+			})
+			want := map[string]string{"127.0.0.2": "tcp4"}
+			if utp {
+				want["127.0.0.3"] = "udp4"
+			}
+			got := map[string]string{}
+			h.eventually(10*time.Second, func() bool {
+				for _, p := range h.Session.t.PeerConns() {
+					host, _, _ := net.SplitHostPort(p.RemoteAddr.String())
+					got[host] = p.Network
+				}
+				return len(got) == len(want)
+			}, fmt.Sprint("missing connections: ", want))
+			if !maps.Equal(got, want) {
+				t.Errorf("%v, want %v", got, want)
+			}
+			if h.selectFile(0, plenty); !utp {
+				return
+			}
+			h.read(0, 9*mib)
+			h.eventually(5*time.Second, func() bool {
+				all := h.rec.all("TELEMETRY")
+				last := all[len(all)-1].(telemetry.Sample)
+				return last.PeersTCP == 1 && last.PeersUTP == 1
+			}, "telemetry does not tell TCP from uTP")
+		})
+	}
+}
+
+// Verified pieces in the ring go to peers that lack them, as fast as the user allows.
+func TestSharesWhileStreaming(t *testing.T) {
+	testkit.CheckLeaks(t)
+	c := film(t, 1*mib, 500*mib)
+	trader := testkit.Faults{
+		Missing: func(p int) bool { return p%2 == 0 },
+		Tune:    func(c *torrent.ClientConfig) { c.MaxUnverifiedBytes = 0 },
+	}
+	h := openTest(t, c, testkit.Seed(t, c, testkit.Faults{}, trader))
+	h.selectFile(0, plenty)
+	h.read(0, 40*mib)
+	sent := func() int64 { st := h.Session.t.Stats(); return st.BytesWrittenData.Int64() }
+	h.eventually(10*time.Second, func() bool { return sent() > 5*mib }, "nothing was shared")
+
+	quiet := online
+	quiet.UploadPaused = true
+	h.SetNetwork(quiet)
+	time.Sleep(200 * time.Millisecond) // What was on its way.
+	before := sent()
+	h.read(80*mib, 40*mib)
+	time.Sleep(200 * time.Millisecond)
+	if n := sent(); n != before {
+		t.Errorf("%d bytes shared while paused", n-before)
+	}
 }

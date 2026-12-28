@@ -89,7 +89,7 @@ class StreamController(
             }.collect { waiting -> _state.update { it.copy(waiting = waiting) } }
         }
         scope.launch {
-            combine(settings, connection, ::uploadLimit).distinctUntilChanged().collect(engine::setUploadLimit)
+            settings.map { it.uploadBytesPerSec }.distinctUntilChanged().collect(engine::setUploadLimit)
         }
         scope.launch { engine.state.collect(::onEngineState) }
         scope.launch { engine.telemetry.collect(::onTelemetry) }

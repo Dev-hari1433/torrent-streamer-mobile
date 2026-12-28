@@ -100,3 +100,5 @@ tool (
 	golang.org/x/mobile/cmd/gobind
 	golang.org/x/mobile/cmd/gomobile
 )
+
+replace github.com/anacrolix/torrent => ./third_party/torrent

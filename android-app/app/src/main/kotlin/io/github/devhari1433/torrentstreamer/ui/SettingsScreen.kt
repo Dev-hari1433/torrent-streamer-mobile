@@ -1,5 +1,6 @@
 package io.github.devhari1433.torrentstreamer.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -42,6 +43,7 @@ import io.github.devhari1433.torrentstreamer.R
 import io.github.devhari1433.torrentstreamer.data.DEFAULT_TRACKERS
 import io.github.devhari1433.torrentstreamer.data.MAX_TRACKERS
 import io.github.devhari1433.torrentstreamer.data.Settings
+import io.github.devhari1433.torrentstreamer.data.UNLIMITED
 import io.github.devhari1433.torrentstreamer.data.UPLOAD_PRESETS
 import io.github.devhari1433.torrentstreamer.data.parseTrackers
 import kotlinx.coroutines.launch
@@ -50,11 +52,19 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
     val settings = model.settings.collectAsStateWithLifecycle().value ?: return
     val scope = rememberCoroutineScope()
+    var licences by rememberSaveable { mutableStateOf(false) }
+    if (licences) return LicencesScreen { licences = false }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         ScreenBar(stringResource(R.string.settings), null, onBack)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            MobileData(settings.mobileData) { scope.launch { model.store.setMobileData(it) } }
+            Toggle(settings.mobileData, R.string.mobile_setting, R.string.mobile_setting_text, "mobile") {
+                scope.launch { model.store.setMobileData(it) }
+            }
             Upload(settings.uploadBytesPerSec) { scope.launch { model.store.setUpload(it) } }
+            Toggle(settings.uploadOnMobileData, R.string.upload_mobile, R.string.upload_mobile_text, "upload-mobile") {
+                scope.launch { model.store.setUploadOnMobileData(it) }
+            }
+            Toggle(settings.utp, R.string.utp_title, R.string.utp_text, "utp") { scope.launch { model.store.setUtp(it) } }
             Trackers(
                 settings,
                 onSave = { scope.launch { model.store.setTrackers(it) } },
@@ -62,21 +72,30 @@ fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
             )
             SectionTitle(stringResource(R.string.about_title))
             Hint(stringResource(R.string.about_text, BuildConfig.VERSION_NAME))
+            TextButton({ licences = true }, Modifier.padding(horizontal = 12.dp).testTag("open-licences")) {
+                Text(stringResource(R.string.licences_title))
+            }
         }
     }
 }
 
 @Composable
-private fun MobileData(on: Boolean, onChange: (Boolean) -> Unit) = Row(
+private fun Toggle(
+    on: Boolean,
+    @StringRes title: Int,
+    @StringRes text: Int,
+    tag: String,
+    onChange: (Boolean) -> Unit,
+) = Row(
     Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange)
-        .padding(horizontal = 24.dp, vertical = 12.dp).testTag("mobile"),
+        .padding(horizontal = 24.dp, vertical = 12.dp).testTag(tag),
     Arrangement.spacedBy(16.dp),
     Alignment.CenterVertically,
 ) {
     Column(Modifier.weight(1f)) {
-        Text(stringResource(R.string.mobile_setting), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
         Text(
-            stringResource(R.string.mobile_setting_text),
+            stringResource(text),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -100,8 +119,11 @@ private fun Upload(current: Long, onChange: (Long) -> Unit) {
                 RadioButton(limit == current, onClick = null)
                 val kb = (limit / 1024).toInt()
                 Text(
-                    if (kb < 1024) stringResource(R.string.upload_kb, kb)
-                    else stringResource(R.string.upload_mb, kb / 1024),
+                    when {
+                        limit == UNLIMITED -> stringResource(R.string.upload_unlimited)
+                        kb < 1024 -> stringResource(R.string.upload_kb, kb)
+                        else -> stringResource(R.string.upload_mb, kb / 1024)
+                    },
                 )
             }
         }

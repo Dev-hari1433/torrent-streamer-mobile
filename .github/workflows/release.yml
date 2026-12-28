@@ -1,0 +1,145 @@
+name: Release
+
+# docs/RELEASING.md explains how to make a release and the four secrets.
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release on GitHub. Without it the signed APKs are only attached to this run.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  GO_VERSION: 1.26.12
+  GOTOOLCHAIN: local
+  NDK_VERSION: 28.2.13676358
+
+# Named, bash also fails when a command in the middle of a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # What can be wrong with the setup comes to light before the long tests.
+  check:
+    name: Version and signing key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag matches the version of the app
+        id: version
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' android-app/app/build.gradle.kts)
+          if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but versionName in android-app/app/build.gradle.kts is $version."
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: The signing key works
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+        run: scripts/release-key.sh
+
+  tests:
+    name: Tests
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Signed APKs
+    needs: [check, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      # No caches here: another run could have filled them.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install the pinned NDK
+        run: (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" 'platforms;android-36' 'build-tools;36.0.0' >/dev/null
+      - name: Build the engine
+        run: scripts/build-engine.sh
+      - name: Build and sign the APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+        run: |
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          scripts/release-key.sh
+          (cd android-app && ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease)
+      - name: Collect the files
+        run: |
+          mkdir dist
+          out=android-app/app/build/outputs/apk/release
+          cp "$out/app-arm64-v8a-release.apk" "dist/torrent-streamer-$TAG-arm64-v8a.apk"
+          cp "$out/app-universal-release.apk" "dist/torrent-streamer-$TAG-universal.apk"
+      - name: The FFmpeg decoder links against our Media3
+        run: scripts/check-media3-abi.sh
+      - name: 16 KB alignment of every library
+        run: scripts/check-16kb.sh dist/*.apk
+      - name: No library depends on one that is missing
+        run: scripts/check-needed-libs.sh dist/*.apk
+      - name: Signed with the release key
+        run: |
+          for apk in dist/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | tee certs.txt
+            grep -q 'certificate SHA-256 digest' certs.txt
+            if grep -q 'CN=Android Debug' certs.txt; then
+              echo "::error::$apk is signed with a debug key."
+              exit 1
+            fi
+          done
+      - name: Complete source for the GPL
+        run: scripts/source-archive.sh HEAD "dist/torrent-streamer-$TAG-source.tar.gz"
+      - name: Checksums
+        run: |
+          (cd dist && sha256sum -- *.apk *.tar.gz | tee SHA256SUMS.txt)
+          { echo "### $TAG"; echo '```'; (cd dist && ls -l | awk 'NR > 1 { print $5, $9 }'; cat SHA256SUMS.txt); echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist
+      - name: Publish
+        if: github.ref_type == 'tag' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/torrent-streamer-$TAG-source.tar.gz"
+          cat > notes.md <<EOF
+          Install \`torrent-streamer-$TAG-arm64-v8a.apk\` on a phone. The universal APK is larger and also runs on x86_64 emulators and Chromebooks. Android 8 or later.
+
+          Check a download with \`sha256sum -c --ignore-missing SHA256SUMS.txt\`.
+
+          The APKs contain the FFmpeg decoder from Jellyfin and are licensed under the [GNU GPL 3.0](https://www.gnu.org/licenses/gpl-3.0.html). The complete source, with all libraries and FFmpeg, is in [torrent-streamer-$TAG-source.tar.gz]($source). The source of this app itself is under the MIT licence.
+          EOF
+          flags=()
+          [[ $TAG == *-* ]] && flags+=(--prerelease)
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "Torrent Streamer $TAG" --notes-file notes.md --generate-notes "${flags[@]}"

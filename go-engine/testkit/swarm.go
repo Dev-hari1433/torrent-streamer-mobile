@@ -109,6 +109,10 @@ type Faults struct {
 	Read func(piece int, off int64, b []byte)
 	// UploadBytesPerSec limits the seeder when positive.
 	UploadBytesPerSec int
+	// Missing names pieces that the seeder lacks and downloads from whoever has them.
+	Missing func(piece int) bool
+	// Tune may change the seeder's configuration.
+	Tune func(*torrent.ClientConfig)
 }
 
 type seedStorage struct {
@@ -138,8 +142,8 @@ func (p seedPiece) ReadAt(b []byte, off int64) (int, error) {
 func (seedPiece) WriteAt(b []byte, _ int64) (int, error) { return len(b), nil }
 func (seedPiece) MarkComplete() error                    { return nil }
 func (seedPiece) MarkNotComplete() error                 { return nil }
-func (seedPiece) Completion() storage.Completion {
-	return storage.Completion{Ok: true, Complete: true}
+func (p seedPiece) Completion() storage.Completion {
+	return storage.Completion{Ok: true, Complete: p.s.f.Missing == nil || !p.s.f.Missing(p.p.Index())}
 }
 
 // ClientConfig returns a configuration that only ever uses loopback.
@@ -168,13 +172,25 @@ func Seed(tb testing.TB, c *Content, faults ...Faults) []torrent.PeerInfo {
 		if f.UploadBytesPerSec > 0 {
 			cfg.UploadRateLimiter = rate.NewLimiter(rate.Limit(f.UploadBytesPerSec), 64<<10)
 		}
+		if f.Tune != nil {
+			f.Tune(cfg)
+		}
 		cl, err := torrent.NewClient(cfg)
 		if err != nil {
 			tb.Fatal(err)
 		}
 		tb.Cleanup(func() { cl.Close() })
-		if _, err := cl.AddTorrent(c.MetaInfo); err != nil {
+		spec, err := torrent.TorrentSpecFromMetaInfoErr(c.MetaInfo)
+		if err != nil {
 			tb.Fatal(err)
+		}
+		spec.DisableInitialPieceCheck = true
+		tor, _, err := cl.AddTorrentSpec(spec)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if f.Missing != nil {
+			tor.DownloadAll()
 		}
 		peers = append(peers, torrent.PeerInfo{Addr: &net.TCPAddr{IP: ip, Port: cl.LocalPort()}})
 	}

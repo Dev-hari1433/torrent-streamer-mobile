@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	stallLimit       = 3 * time.Second
+	stallLimit       = 1500 * time.Millisecond
 	maxClosesPerTick = 2
 	// slowFactor is how many times slower than the best connection counts as slow.
 	slowFactor = 4
@@ -30,7 +30,7 @@ type SlowPeers[K comparable] struct {
 	history map[K][]sample // the last stallLimit of each connection
 }
 
-// Check is called about once a second with every connection while the player's piece is
+// Check is called about twice a second with every connection while the player's piece is
 // missing. It returns the IDs of connections to close, which returns their requests to
 // the other peers.
 //

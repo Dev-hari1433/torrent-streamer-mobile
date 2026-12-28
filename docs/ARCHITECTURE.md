@@ -162,16 +162,16 @@ For an 80 GB, two-hour film the average rate is about 11 MB/s (89 Mbit/s). The 3
 - **RAM mode** maps the ring with anonymous `mmap`, outside the Go heap. A 350 MiB Go allocation would count toward garbage-collector pacing and could let the heap grow to about twice its live size.
 - **DISK mode** creates one file in `cacheDir/torrent_stream`, **unlinks it immediately**, reserves its full size with `fallocate`, and works through the open descriptor. If the file system does not support `fallocate` (`EOPNOTSUPP`), it uses a sparse `ftruncate` after checking free space. It never writes zeros at startup. The kernel frees the space when the process dies for any reason, so even a crash leaves no video data. The directory wipe remains as a second line of defence.
 - The Go heap gets `debug.SetMemoryLimit(160 MiB)` and `GOGC=50`. This limit does not cover the mapped ring.
-- ExoPlayer's default video buffer target is 125 MiB on the Java heap **[verified: `DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE = 131072000`]**. The Go ring is the real buffer, so ExoPlayer is configured with a 32 MiB target.
+- ExoPlayer's default video buffer target is 125 MiB on the Java heap **[verified: `DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE = 131072000`]**. The Go ring is the real buffer, so ExoPlayer is configured with a 32 MiB target, or 64 MiB on phones with 6 GB of memory or more, where it reads ahead 15 to 50 seconds.
 
 | Budget, 80 GB stream | Upper bound |
 |---|---|
 | Ring | 350 MiB |
-| Go heap, 120 peers | 160 MiB |
-| ExoPlayer sample buffer | 32 MiB |
+| Go heap, 200 peers | 160 MiB |
+| ExoPlayer sample buffer | 64 MiB |
 | Java heap and UI | 80 MiB |
 | Native FFmpeg and other | 40 MiB |
-| **Total, excluding codec memory** | **about 660 MiB** |
+| **Total, excluding codec memory** | **about 690 MiB** |
 
 ### 5.4 Slot lifecycle
 
@@ -225,7 +225,7 @@ When the playhead enters piece `c`, the scheduler:
 
 Playback advances in whole pieces, so the trailing window is between `T - 1` and `T` pieces of already-played data. ExoPlayer also has decoded-ahead samples, so the byte position served by HTTP is slightly ahead of the picture. A rewind beyond the trailing window is a normal seek.
 
-A peer may ask for a piece that was announced and has since been evicted. The library rejects such requests when storage is capped **[verified]**. Seeding is limited to what is in the ring.
+A peer may ask for a piece that was announced and has since been evicted. The library rejects such requests when storage is capped **[verified]**. Seeding is limited to verified pieces in the ring. A request that crosses with the eviction is rejected; the unmodified library closed the connection, which cost us peers all the time.
 
 ### 5.8 Prototype results
 
@@ -249,7 +249,7 @@ At equal priority the library prefers partially downloaded pieces, then rarer pi
 |---|---|---|
 | Blocking | `Now` | Piece the player is waiting for |
 | Next | `Next` | `c + 1` |
-| Near | `Readahead` | `c + 2`, `c + 3`; the tail anchor while starting |
+| Near | `Readahead` | The rest of the next 16 MiB, at least `c + 2` and at most a quarter of the window; the tail anchor while starting |
 | Middle | `High` | The next quarter of the forward window |
 | Far | `Normal` | The rest |
 | Everything else | `None` | |
@@ -265,11 +265,21 @@ tail = clamp(2% of S, 1 piece, A pieces)      # pinned until first frame
 
 If the player asks for metadata outside those ranges, its own Range request moves the window there. Prefetch is an optimisation and never a correctness requirement. For large MP4 files whose `moov` spans several pieces, that jump streams `moov` sequentially through the ring.
 
-**Slow peers.** Each second the scheduler checks the blocking piece. A connection is closed (`PeerConn.Close`) if it has owed blocks of that piece for 3 seconds and in that time delivered nothing, or less than a quarter of what the best connection did. Its requests then go to the other peers. The engine learns who owes what from the library's request callbacks. At most two are closed per interval, and a connection that is known to work is always kept. `StealRequestGrace` starts at 1 second so requests do not bounce between peers. The library has no classic endgame mode that we rely on.
+**Keeping every line full.** Our copy of the library ([PATCHES.md](../go-engine/third_party/torrent/PATCHES.md)) keeps 0.4 seconds of requests, and at least two round trips, outstanding with each peer at its measured speed. Upstream asked again only when a peer had nothing left to send, so each connection idled for a round trip per batch. With 50 ms to a peer that alone cost most of a 300 Mbit/s line.
 
-**Peer limits.** Wi-Fi or Ethernet: 100 connections, up to 120 while the player is stalled. Metered or cellular: 45. On memory pressure: 25.
+**Late blocks.** Every 150 ms, blocks of the bands up to Near that are later than they should be move to a peer that will deliver them sooner. Pieces further out are never requested twice, which keeps waste low.
 
-**Bootstrap.** DHT, PEX, trackers and LSD start together. Trackers come from the magnet, then a bundled list of at most 20 entries that the user can edit. Private torrents use only their own trackers, with DHT, PEX and LSD off. Web seeds and the `xs` and `as` sources of a magnet are not used.
+**Slow peers.** Twice a second the scheduler checks the blocking piece. A connection is closed (`PeerConn.Close`) if it has owed blocks of that piece for 1.5 seconds and in that time delivered nothing, or less than a quarter of what the best connection did. Its requests then go to the other peers. The engine learns who owes what from the library's request callbacks. At most two are closed per interval, and a connection that is known to work is always kept.
+
+**Peer limits.** 160 connections, up to 200 while the player is stalled, on every kind of network. On memory pressure: 45, then 25. Up to 100 dials run at once, 60 new ones per second, and each has 6 seconds. Connections are made while the user still picks a file, so the swarm is warm when playback begins.
+
+**Transport.** TCP starts first. uTP dials wait a moment, so uTP is used where TCP does not get through. A setting turns uTP off. The kernel sizes TCP buffers itself, beyond what an app may set, and stops doing so once an app sets one, so we leave them alone. The UDP socket asks for 4 MiB.
+
+**Seeding.** Most peers are downloaders that serve those who serve them. The limit is 4 MB/s by default and can be set from 256 KB/s to unlimited. It is the same on mobile data, where a setting can turn seeding off.
+
+**No limit on unverified bytes.** `MaxUnverifiedBytes` stays 0, which means unlimited. The window already bounds what is in flight, and a second limit could only stop requests early.
+
+**Bootstrap.** DHT, PEX, trackers and LSD start together. Trackers come from the magnet, then a bundled list of at most 20 entries that the user can edit. The default list has UDP, HTTP and HTTPS trackers, as some networks block one kind. The DHT starts from the eight public nodes that the library knows. Private torrents use only their own trackers, with DHT, PEX and LSD off. Web seeds and the `xs` and `as` sources of a magnet are not used.
 
 ## 7. Seeking and cancellation
 
@@ -348,14 +358,15 @@ The order matters because unmapping memory another goroutine is reading would cr
 | Event | Behaviour |
 |---|---|
 | User stops or leaves the player | Player released, then teardown |
+| Home while a film plays | The film goes on in a small window (picture-in-picture). Closing that window stops and deletes the stream. Where Android does not offer it, sound goes on in the background |
 | Activity `onDestroy()` | Nothing by itself, since rotation also triggers it. The service decides |
 | Service `onDestroy()` | Teardown if not already done |
 | `onTaskRemoved()` | Overridden: `pauseAllPlayersAndStopSelf()` and teardown. By default Media3 keeps playing after swipe-away |
-| Home or screen off while playing | Continues as a foreground media service |
+| Screen off while playing | Continues as a foreground media service |
 | Paused for 10 minutes | Media3 leaves the foreground state. We stop the stream and keep only the source and position in memory, for "Continue watching" |
 | Home or screen off while the start buffer fills | Continues as a foreground media service, which Android allows because the app was visible a moment ago. If it refuses, playback waits, paused, for the user |
 | Nothing plays 30 minutes after a file was chosen | As after a long pause |
-| Player error | Tried once more at the same position, as many are over at once. If the sound fails again, or a decoder hangs for 8 seconds with a full buffer, playback goes on without sound and says so. Otherwise a message with the reason |
+| Player error | Tried once more at the same position, as many are over at once. If the sound fails again, or a decoder hangs for 8 seconds with a full buffer, playback goes on without sound and says so. Otherwise a message with the reason. A decoder that Android took away for another app is opened again without counting as an error, up to five times |
 | App backgrounded while resolving metadata | No foreground service is allowed yet as nothing is playing. The process may be frozen; the timeout is paused and resolving continues on return |
 | Cold start | Wipe `cacheDir/torrent_stream` before the engine can be created |
 | Process killed | No callback runs. RAM is gone, the disk ring was already unlinked, and cold start clears the directory |
@@ -378,8 +389,8 @@ Levels relax one step after 60 quiet seconds.
 
 | Change | Behaviour |
 |---|---|
-| Wi-Fi to cellular or to metered Wi-Fi, or starting on one | Pause downloading unless the user allows mobile data (off by default) and show a one-tap "Allow mobile data for this stream?" dialog. The answer holds for that stream. If allowed, apply the metered peer limit. Nothing is opened before the answer, as even the metadata lookup uses data |
-| Any change of default network | Old sockets are dead. Close all peer connections, add the known peers again (the library forgets a peer when its connection closes), call `Reannounce()`, and re-announce to DHT. LSD keeps the interface it had when the stream opened, which the library cannot change later |
+| Wi-Fi to cellular or to metered Wi-Fi, or starting on one | Pause downloading unless the user allows mobile data (off by default) and show a one-tap "Allow mobile data for this stream?" dialog. The answer holds for that stream, or for good with "Always allow". Speed and peer limits are the same as on Wi-Fi. Nothing is opened before the answer, as even the metadata lookup uses data |
+| Any change of default network | Move the peer connections (`handover.go`). Those that deliver nothing close at once. The others go on for up to 5 seconds, the fastest for the longest, as Android keeps a working old network for up to 30 seconds and new peers need time before they send. One that delivers nothing for 0.75 seconds is taken for dead and closes. Each peer is added again when its connection closes, because the library forgets it. Call `Reannounce()` and re-announce to DHT. LSD keeps the interface it had when the stream opened, which the library cannot change later |
 | Network lost | Keep the ring; playback continues from it; show "offline" when it runs dry |
 | VPN on or off | Treated as a network change |
 
@@ -401,6 +412,7 @@ The loopback server is unaffected, so the player keeps its connection and only w
 
 | Failure | User sees | Engine does |
 |---|---|---|
+| The storage fills up in DISK mode | "Not enough storage" | Stops and frees the ring |
 | No peers | "No one is sharing this right now" with retry | Keeps announcing until stopped |
 | Slower than bitrate | "Connection is slower than this video needs" with both rates | Raises the peer limit while the player is stalled |
 | Piece fails its hash | Nothing | Refetches; the library deals with the peer |
@@ -414,5 +426,5 @@ The loopback server is unaffected, so the player keeps its connection and only w
 - The server listens on `127.0.0.1` only. Other apps on the phone can reach loopback ports, so each stream needs a random 128-bit token.
 - `Host` is checked and no CORS headers are sent, which blocks web pages from reading the stream.
 - File names from torrents are display text only and never become file paths.
-- Magnet links, infohashes and titles are never logged in release builds. Android backup is off for the app.
+- Magnet links, infohashes, titles and tokens are never logged in release builds. CI streams to the release APK, reads the whole log for them, and checks that no video data is left in storage. Android backup is off for the app.
 - BitTorrent exposes the user's IP address to peers. The first-run screen says this plainly.

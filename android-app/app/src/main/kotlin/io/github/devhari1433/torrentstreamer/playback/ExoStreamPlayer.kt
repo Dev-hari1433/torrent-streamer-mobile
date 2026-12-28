@@ -21,16 +21,23 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ForwardingRenderer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.devhari1433.torrentstreamer.engine.StreamInfo
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /** ExoPlayer, set up for a loopback stream that can be slow but is not broken. */
 @OptIn(UnstableApi::class)
 class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlayer, Player.Listener {
+    /** Shows external subtitles later, or earlier if it is negative. */
+    val subtitleDelayMs = MutableStateFlow(0L)
+
     // The token is a header, so it does not appear in URLs or logs.
     private val http = DefaultHttpDataSource.Factory()
         .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
@@ -39,7 +46,7 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
     val exo: ExoPlayer = ExoPlayer.Builder(context)
         .setRenderersFactory(
             // The phone's decoders come first, then FFmpeg for AC3, E-AC3, DTS and TrueHD.
-            DefaultRenderersFactory(context)
+            StreamRenderersFactory(context) { subtitleDelayMs.value }
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true),
         )
@@ -50,8 +57,7 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
                 FixingExtractorsFactory(DefaultExtractorsFactory()) { phoneCanDecode(context, it) },
             ).setLoadErrorHandlingPolicy(StreamRetryPolicy(isStreaming)),
         )
-        // The engine holds the real buffer.
-        .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes(BUFFER_BYTES).build())
+        .setLoadControl(loadControl(DeviceMemory(context).read().totalBytes))
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -94,6 +100,7 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
         http.setDefaultRequestProperties(mapOf("Authorization" to "Bearer ${stream.authToken}"))
         val subtitles = stream.subtitles.map {
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(it.url))
+                .setId(EXTERNAL_SUBTITLE + it.fileIndex)
                 .setMimeType(subtitleMimeType(it.name))
                 .setLanguage(it.language.ifEmpty { null })
                 .setLabel(it.name.substringAfterLast('/'))
@@ -110,6 +117,7 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
             // Left over from a film that had to go on without sound.
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .build()
+        subtitleDelayMs.value = 0
         recovery.reset()
         exo.setMediaItem(item, positionMs)
         exo.prepare()
@@ -152,12 +160,13 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
     override fun onPlayerError(error: PlaybackException) {
         val format = (error as? ExoPlaybackException)?.rendererFormat
         val sound = MimeTypes.isAudio(format?.sampleMimeType) || error.errorCode in SOUND_OUTPUT_ERRORS
-        recover(sound, lasting = error.errorCode in LASTING_ERRORS) { report(error, format) }
+        val taken = error.errorCode == PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED
+        recover(sound, lasting = error.errorCode in LASTING_ERRORS, taken) { report(error, format) }
     }
 
-    private fun recover(sound: Boolean, lasting: Boolean, giveUp: () -> Unit) {
+    private fun recover(sound: Boolean, lasting: Boolean, taken: Boolean = false, giveUp: () -> Unit) {
         val hasSound = C.TRACK_TYPE_AUDIO !in exo.trackSelectionParameters.disabledTrackTypes
-        when (recovery.next(sound && hasSound, lasting, SystemClock.elapsedRealtime())) {
+        when (recovery.next(sound && hasSound, lasting, SystemClock.elapsedRealtime(), taken)) {
             // Continues at the same position.
             Recovery.TRY_AGAIN -> exo.prepare()
             Recovery.WITHOUT_SOUND -> {
@@ -185,7 +194,6 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
     private companion object {
         const val CONNECT_TIMEOUT_MS = 5_000
         const val READ_TIMEOUT_MS = 60_000
-        const val BUFFER_BYTES = 32 shl 20
         const val SEEK_STEP_MS = 10_000L
         const val HANG_CHECK_MS = 2_000L
 
@@ -200,6 +208,60 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
             PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
         )
     }
+}
+
+/** Marks the tracks that come from subtitle files, inside the ids that Media3 makes. */
+const val EXTERNAL_SUBTITLE = "external-"
+
+/**
+ * How much of the film the player takes out of the engine's cache. A larger share survives a
+ * short stall of the engine, but it is memory of the app itself, so small phones get less.
+ */
+internal fun playerBufferBytes(totalMemory: Long): Int = when {
+    // A phone sold with 8 GB reports about 7.3 GB, and one with 6 GB about 5.5 GB.
+    totalMemory >= 7_000_000_000 -> 64 shl 20
+    totalMemory >= 5_000_000_000 -> 48 shl 20
+    else -> 32 shl 20
+}
+
+@OptIn(UnstableApi::class)
+private fun loadControl(totalMemory: Long) = DefaultLoadControl.Builder()
+    .setBufferDurationsMs(
+        /* minBufferMs = */ 15_000,
+        /* maxBufferMs = */ 50_000,
+        /* bufferForPlaybackMs = */ 2_000,
+        /* bufferForPlaybackAfterRebufferMs = */ 4_000,
+    )
+    // 4K at 80 Mbit/s fills this in five seconds. The limit wins over the times above.
+    .setTargetBufferBytes(playerBufferBytes(totalMemory))
+    .setPrioritizeTimeOverSizeThresholds(false)
+    .build()
+
+/** The usual renderers, with subtitles that can be moved in time. */
+@OptIn(UnstableApi::class)
+private class StreamRenderersFactory(context: Context, private val subtitleDelayMs: () -> Long) :
+    DefaultRenderersFactory(context) {
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>,
+    ) {
+        val usual = ArrayList<Renderer>()
+        super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, usual)
+        usual.mapTo(out) { DelayedText(it, subtitleDelayMs) }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class DelayedText(renderer: Renderer, private val delayMs: () -> Long) : ForwardingRenderer(renderer) {
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) =
+        super.render(positionUs - delayMs() * 1000, elapsedRealtimeUs)
+
+    // ExoPlayer tells only its own TextRenderer where the film ends. A subtitle that lasts
+    // longer than the film would otherwise keep it from ending.
+    override fun isEnded() = true
 }
 
 /** Retries for as long as the engine works on the stream, and otherwise as usual. */

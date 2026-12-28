@@ -20,6 +20,14 @@ class RecoveryTest {
     }
 
     @Test
+    fun `a decoder that other apps take is asked for again several times`() {
+        repeat(5) { assertEquals(Recovery.TRY_AGAIN, policy.next(false, false, it * 1_000L, taken = true)) }
+        assertEquals(Recovery.GIVE_UP, policy.next(false, false, 6_000, taken = true))
+        assertEquals(Recovery.TRY_AGAIN, policy.next(false, false, 70_000, taken = true))
+        assertEquals(Recovery.GIVE_UP, policy.next(false, false, 71_000))
+    }
+
+    @Test
     fun `sound that keeps failing is switched off instead of ending the film`() {
         assertEquals(Recovery.TRY_AGAIN, policy.next(sound = true, lasting = false, nowMs = 0))
         assertEquals(Recovery.WITHOUT_SOUND, policy.next(sound = true, lasting = false, nowMs = 1_000))

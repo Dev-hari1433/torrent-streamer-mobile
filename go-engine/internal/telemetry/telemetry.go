@@ -23,11 +23,17 @@ type Sample struct {
 	PeersConnected   int      `json:"peersConnected"`
 	SeedersConnected int      `json:"seedersConnected"`
 	PeersKnown       int      `json:"peersKnown"`
+	PeersTCP         int      `json:"peersTcp"`
+	PeersUTP         int      `json:"peersUtp"`
+	PeersActive      int      `json:"peersActive"` // we await data from them
+	PeersChoked      int      `json:"peersChoked"` // they refuse us data
 	PrebufferPct     int      `json:"prebufferPct"`
 	CacheUsedMB      float64  `json:"cacheUsedMB"`
 	CacheCapMB       float64  `json:"cacheCapMB"`
 	BufferedAheadMB  float64  `json:"bufferedAheadMB"`
 	BufferedAheadSec *int     `json:"bufferedAheadSec"`
+	RingFillMBps     float64  `json:"ringFillMBps"`   // verified pieces
+	BlockingWaitMs   int64    `json:"blockingWaitMs"` // the longest wait for a piece since the last sample
 	PlayheadByte     int64    `json:"playheadByte"`
 	FileBytes        int64    `json:"fileBytes"`
 	DownloadedMB     float64  `json:"downloadedMB"`

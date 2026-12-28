@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Every release passes all of this first.
+  workflow_call:
 
 permissions:
   contents: read
@@ -16,6 +18,11 @@ env:
   GO_VERSION: 1.26.12
   GOTOOLCHAIN: local
   NDK_VERSION: 28.2.13676358
+
+# Named, bash also fails when a command in the middle of a pipe fails.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   engine:
@@ -31,6 +38,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
+        shell: bash
         working-directory: go-engine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,18 +47,53 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go-engine/go.sum
       - name: Format
-        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+        run: test -z "$(gofmt -l internal testkit torrentengine | tee /dev/stderr)"
+      - name: The torrent library is upstream plus our patch
+        run: ../scripts/torrent-library.sh check
       - name: Vet
         run: go vet -tags=nosqlite,noboltdb,nowebtorrent ./...
       - name: Module files are tidy
         run: go mod tidy -diff
       - name: Tests with the race detector
         run: go test -race -v -timeout 20m -tags=nosqlite,noboltdb,nowebtorrent ./... 2>&1 | tee ../engine-tests.log | grep -E '^(---|ok|FAIL|panic|WARNING|    [a-z_]+\.go)'
+      # Without the race detector, which slows both down and hides how much memory stays in use.
+      - name: Throughput on a simulated 300 Mbit/s line, and 500 films in a row
+        run: |
+          go test -count=1 -v -run 'TestThroughput|TestManyFilmsLeaveNothing' -tags=nosqlite,noboltdb,nowebtorrent ./internal/session 2>&1 | tee ../throughput.log
+          { echo '### Throughput and leftovers (${{ matrix.arch }})'; grep -oP '(--- \K(PASS|FAIL): Test\w+(/[a-z]\w*)? .*|throughput_test.go:\d+: \K.*|faults_test.go:\d+: \Kafter.*)' ../throughput.log | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: engine-test-log-${{ matrix.arch }}
-          path: engine-tests.log
+          path: |
+            engine-tests.log
+            throughput.log
+
+  security:
+    name: Fuzzing, vulnerabilities, licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go-engine/go.sum
+      - name: Licence screen is complete
+        run: python3 scripts/licences.py check
+      - name: Known vulnerabilities in Go code that the engine calls
+        working-directory: go-engine
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags=nosqlite,noboltdb,nowebtorrent ./...
+      - name: Known vulnerabilities in the Android libraries
+        run: |
+          (cd android-app && ./gradlew --no-daemon -q :app:dependencies --configuration releaseRuntimeClasspath) > dependencies.txt
+          scripts/audit-dependencies.py dependencies.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fuzz what strangers can send us
+        run: scripts/fuzz.sh 30s
 
   android:
     name: AAR and APKs
@@ -139,7 +182,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Stream to the release APK
-        run: scripts/smoke-emulator.sh "$(find apks -name app-release.apk)" "$(find apks -name e2e-debug.apk)" smoke '${{ matrix.image }}'
+        run: scripts/smoke-emulator.sh "$(find apks -name app-universal-release.apk)" "$(find apks -name e2e-debug.apk)" smoke '${{ matrix.image }}'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

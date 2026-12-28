@@ -66,6 +66,8 @@ type stream struct {
 	pos       atomic.Int64  // next byte of the file to send
 	waiting   atomic.Bool   // the newest request is blocked on data
 	lastSent  atomic.Int64  // unix nanoseconds
+	waitFrom  atomic.Int64  // when the newest request began to wait
+	maxWait   atomic.Int64  // the longest wait since the last sample
 
 	mu     sync.Mutex
 	update scheduler.Update
@@ -260,6 +262,7 @@ func (v *videoReader) Read(b []byte) (int, error) {
 	st := v.st
 	v.report()
 	if v.newest() {
+		st.waitFrom.Store(time.Now().UnixNano())
 		st.waiting.Store(true)
 	}
 	for {
@@ -268,8 +271,12 @@ func (v *videoReader) Read(b []byte) (int, error) {
 			v.pos += int64(n)
 			v.sent += int64(n)
 			if v.newest() {
+				now := time.Now().UnixNano()
 				st.waiting.Store(false)
-				st.lastSent.Store(time.Now().UnixNano())
+				st.lastSent.Store(now)
+				if w := now - st.waitFrom.Load(); w > st.maxWait.Load() {
+					st.maxWait.Store(w)
+				}
 				if v.sent >= anchorReleaseBytes {
 					st.sched.ReleaseAnchor()
 				}
@@ -295,6 +302,15 @@ func (v *videoReader) Read(b []byte) (int, error) {
 		case <-time.After(readRetryDelay):
 		}
 	}
+}
+
+// takeWait returns the longest time that the player waited for data since the last call.
+func (st *stream) takeWait(now time.Time) time.Duration {
+	w := time.Duration(st.maxWait.Swap(0))
+	if st.waiting.Load() {
+		w = max(w, now.Sub(time.Unix(0, st.waitFrom.Load())))
+	}
+	return w
 }
 
 func (v *videoReader) Close() error {
