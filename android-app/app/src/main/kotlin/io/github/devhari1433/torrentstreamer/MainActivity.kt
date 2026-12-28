@@ -1,41 +1,37 @@
 package io.github.devhari1433.torrentstreamer
 
+import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.activity.viewModels
+import io.github.devhari1433.torrentstreamer.ui.AppScreen
+import io.github.devhari1433.torrentstreamer.ui.AppTheme
 
-/** Placeholder until M7. It shows whether the engine works on this device. */
 class MainActivity : ComponentActivity() {
+    private val model: AppViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent {
-            var result by remember { mutableStateOf("Checking the engine") }
-            LaunchedEffect(Unit) {
-                result = withContext(Dispatchers.IO) { checkEngine(cacheDir) }
-                Log.i("EngineCheck", result)
-            }
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(Modifier.fillMaxSize()) {
-                    Text(result, Modifier.safeDrawingPadding())
-                }
-            }
-        }
+        val dark = SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(dark, dark)
+        // After rotation the same intent comes again.
+        if (savedInstanceState == null) handle(intent)
+        setContent { AppTheme { AppScreen(model) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(intent: Intent) {
+        // Starting from the recents list repeats an old link.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val uri = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW } ?: return
+        if (uri.scheme == "magnet") model.openText(uri.toString()) else model.openFile(uri)
     }
 }

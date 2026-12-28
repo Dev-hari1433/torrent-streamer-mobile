@@ -12,7 +12,6 @@ const (
 	NoSession     Code = "E_NO_SESSION"
 	BadState      Code = "E_BAD_STATE"
 	MetaTimeout   Code = "E_META_TIMEOUT"
-	MetaMismatch  Code = "E_META_MISMATCH"
 	MetaTooLarge  Code = "E_META_TOO_LARGE"
 	NoVideo       Code = "E_NO_VIDEO"
 	PieceTooLarge Code = "E_PIECE_TOO_LARGE"

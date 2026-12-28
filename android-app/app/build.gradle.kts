@@ -40,10 +40,16 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    testOptions {
+        // Media3 calls a few Android helpers whose result does not matter here.
+        unitTests.isReturnDefaultValues = true
     }
 }
 
-val checkEngine by tasks.registering {
+val checkEngine = tasks.register("checkEngine") {
     val aar = engineAar.asFile
     doLast {
         check(aar.exists()) { "Missing $aar. Run scripts/build-engine.sh first." }
@@ -61,15 +67,15 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
-    implementation(libs.navigation.compose)
     implementation(libs.datastore.preferences)
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
 
     implementation(libs.media3.exoplayer)
-    implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.session)
     implementation(libs.media3.ui)
     implementation(libs.media3.ffmpeg)
-    implementation(libs.okhttp)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

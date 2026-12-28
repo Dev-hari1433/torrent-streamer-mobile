@@ -74,13 +74,7 @@ func FuzzMagnet(f *testing.F) {
 		if spec, err := torrent.TorrentSpecFromMagnetUri(uri); err == nil {
 			supportedTrackers(spec.Trackers)
 		}
-		publicTracker(uri)
 	})
-}
-
-func FuzzCacheDocument(f *testing.F) {
-	f.Add(`{"v":1,"infoB64":"aW5mbw==","trackers":["udp://t.example.org:1/a"]}`)
-	f.Fuzz(func(t *testing.T, doc string) { _, _, _ = parseCacheDoc(doc) })
 }
 
 func TestTransitions(t *testing.T) {

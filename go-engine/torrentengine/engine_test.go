@@ -149,9 +149,6 @@ func TestStreamThroughFacade(t *testing.T) {
 	if got := e.Snapshot(); !strings.Contains(got, `"state":"STREAMING"`) || !strings.Contains(got, `"requiredMBps":null`) {
 		t.Errorf("snapshot %s", got)
 	}
-	if doc, err := e.ExportMetadata(id); err != nil || !strings.Contains(doc, "infoB64") {
-		t.Errorf("%.60s %v", doc, err)
-	}
 	if err := e.Stop(id, 3000); err != nil {
 		t.Error(err)
 	}
@@ -211,8 +208,6 @@ func TestBadInput(t *testing.T) {
 	}
 	_, err = e.SelectFile(id, 0, "{}")
 	wantCode(t, err, "E_BAD_STATE")
-	_, err = e.SupplyMetadata(id, "{}")
-	wantCode(t, err, "E_BAD_INPUT")
 	if err := e.Close(3000); err != nil {
 		t.Error(err)
 	}

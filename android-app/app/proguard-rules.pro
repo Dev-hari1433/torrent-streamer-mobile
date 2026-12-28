@@ -2,5 +2,5 @@
 -keep class go.** { *; }
 -keep class torrentengine.** { *; }
 
-# Annotations that OkHttp and Media3 refer to but do not ship.
+# Annotations that Media3 refers to but does not ship.
 -dontwarn org.jspecify.**

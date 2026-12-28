@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -99,38 +98,5 @@ func TestListedPutsVideosFirstAndTruncates(t *testing.T) {
 	got, truncated := listed(listFiles(infoOf(sizes, append(order, "z.mkv")...)))
 	if !truncated || len(got) != maxListedFiles || got[0].Index != 3000 {
 		t.Errorf("%v %d %+v", truncated, len(got), got[0])
-	}
-}
-
-func TestPublicTracker(t *testing.T) {
-	for raw, want := range map[string]bool{
-		"udp://tracker.example.org:1337/announce": true, "https://t.example.com/a": true, "http://93.184.216.34/a": true,
-		"wss://t.example.com": false, "http://192.168.1.1/a": false, "http://127.0.0.1/a": false, "udp://[::1]:1/a": false,
-		"http://localhost/a": false, "http://router.local/a": false, "http://169.254.1.1/": false, "http://[::ffff:10.0.0.1]/": false,
-		"http://2130706433/": false, "http://0x7f.0.0.0x1/": false, "http://router/": false, "http://router.local./": false, "": false, "file:///etc/passwd": false,
-	} {
-		if publicTracker(raw) != want {
-			t.Errorf("%q: %v", raw, !want)
-		}
-	}
-}
-
-func TestCacheDocument(t *testing.T) {
-	doc, err := newCacheDoc("aa", []byte("info"), []string{"udp://t.example.org:1/a", "http://10.0.0.1/"}, "n", 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(doc), &m); err != nil || len(m) != 7 {
-		t.Errorf("%v %v", m, err)
-	}
-	info, trackers, err := parseCacheDoc(doc)
-	if err != nil || string(info) != "info" || !slices.Equal(trackers, []string{"udp://t.example.org:1/a"}) {
-		t.Errorf("%q %v %v", info, trackers, err)
-	}
-	for _, bad := range []string{"", "{}", `{"v":2}`, `{"v":1,"infoB64":"%"}`, strings.Repeat(" ", maxCacheDocument+1)} {
-		if _, _, err := parseCacheDoc(bad); err == nil {
-			t.Errorf("accepted %.20q", bad)
-		}
 	}
 }
