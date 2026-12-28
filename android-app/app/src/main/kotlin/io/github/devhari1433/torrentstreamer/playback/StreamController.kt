@@ -272,10 +272,11 @@ class StreamController(
         val t = raw?.copy(requiredMBps = required)
         _telemetry.value = t
         if (t == null) return
-        if (t.peersConnected > 0) hide(Notice.NO_PEERS)
+        val missingMB = (t.fileBytes - t.playheadByte) / 1e6 - t.bufferedAheadMB
+        val loadedToEnd = t.fileBytes > 0 && missingMB < 0.1 // the buffer is given in steps of 0.1 MB
+        if (t.peersConnected > 0 || loadedToEnd) hide(Notice.NO_PEERS)
         val slow = required != null && playing?.started == true &&
-            t.downMBps < required * 0.9 && t.bufferedAheadMB < required * SLOW_BUFFER_SECONDS &&
-            t.playheadByte / 1e6 + t.bufferedAheadMB < t.fileBytes / 1e6 - 1
+            t.downMBps < required * 0.9 && t.bufferedAheadMB < required * SLOW_BUFFER_SECONDS && missingMB > 1
         val since = if (slow) slowSinceMs ?: nowMs() else null
         slowSinceMs = since
         when {

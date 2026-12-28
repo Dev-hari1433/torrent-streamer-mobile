@@ -26,10 +26,9 @@ func (s *Session) monitor() {
 	report := time.NewTicker(s.cfg.TelemetryInterval)
 	defer report.Stop()
 	var (
-		slow      scheduler.SlowPeers[*torrent.PeerConn]
-		rates     rates
-		alone     time.Duration
-		toldAlone bool
+		slow  scheduler.SlowPeers[*torrent.PeerConn]
+		rates rates
+		alone alone
 	)
 	for {
 		select {
@@ -44,16 +43,35 @@ func (s *Session) monitor() {
 				return
 			}
 			s.checkPeers(&slow)
-			if s.t.Stats().ActivePeers > 0 {
-				alone, toldAlone = 0, false
-			} else if alone += checkInterval; alone >= noPeersAfter && !toldAlone {
-				toldAlone = true
+			st := s.current()
+			if alone.tell(s.t.Stats().ActivePeers > 0 || st != nil && st.loadedToEnd()) {
 				s.cfg.Emit("NOTICE", map[string]any{"code": "NO_PEERS"})
 			}
 		case now := <-report.C:
 			s.cfg.Emit("TELEMETRY", s.sample(now, &rates))
 		}
 	}
+}
+
+// alone decides when to say that no one shares the torrent: once, each time that peers were
+// missing for noPeersAfter.
+type alone struct {
+	time time.Duration
+	told bool
+}
+
+// tell runs every checkInterval. fine means that there are peers, or that none are needed.
+func (a *alone) tell(fine bool) bool {
+	if fine {
+		*a = alone{}
+		return false
+	}
+	a.time += checkInterval
+	if a.time < noPeersAfter || a.told {
+		return false
+	}
+	a.told = true
+	return true
 }
 
 func (s *Session) checkPeers(slow *scheduler.SlowPeers[*torrent.PeerConn]) {
@@ -84,6 +102,13 @@ func (s *Session) checkPeers(slow *scheduler.SlowPeers[*torrent.PeerConn]) {
 		c.Close()
 	}
 	s.setBoost(st.stalled())
+}
+
+// loadedToEnd reports whether everything from the playhead to the end of the file is here.
+// Peers that share the whole torrent leave then, as there is nothing left to exchange.
+func (st *stream) loadedToEnd() bool {
+	u := st.lastUpdate()
+	return u.Piece+u.Verified >= st.file.EndPieceIndex()
 }
 
 func (st *stream) stalled() bool {

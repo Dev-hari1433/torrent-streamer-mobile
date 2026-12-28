@@ -319,7 +319,7 @@ The Phase 2 server must pass: each row of 2.3 and 2.5; offsets above 4 GiB; the 
 | `STATE` | `{"from": "PREBUFFERING", "to": "STREAMING", "reason": "PLAYHEAD_READY"}` |
 | `METADATA_READY` | Section 3.2 |
 | `TELEMETRY` | Section 3.3 |
-| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK`. Go sends `NO_PEERS` (none for 20 seconds) and `RING_SHRUNK`; Kotlin adds the other two, as only it knows the duration and restarts the stream in another mode. Kotlin also has its own notices for low storage, a large file in DISK mode, and an unsupported sound format |
+| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK`. Go sends `NO_PEERS` (none for 20 seconds, while a part of the file from the playhead to its end is missing) and `RING_SHRUNK`; Kotlin adds the other two, as only it knows the duration and restarts the stream in another mode. Kotlin also has its own notices for low storage, a large file in DISK mode, and an unsupported sound format |
 | `ERROR` | `{"code": "E_META_TIMEOUT", "fatal": true}` |
 
 States: `IDLE`, `RESOLVING_META`, `SELECTING_FILE`, `PREBUFFERING`, `STREAMING`, `SEEKING`, `STOPPING`, `CLEANED_UP`.

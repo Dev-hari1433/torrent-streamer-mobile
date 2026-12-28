@@ -681,6 +681,52 @@ func TestReselect(t *testing.T) {
 	h.read(50*mib, 9*mib)
 }
 
+func TestAlone(t *testing.T) {
+	var a alone
+	run := func(d time.Duration, fine bool) (told int) {
+		for range d / checkInterval {
+			if a.tell(fine) {
+				told++
+			}
+		}
+		return told
+	}
+	for i, step := range []struct {
+		time time.Duration
+		fine bool
+		want int
+	}{
+		{noPeersAfter - checkInterval, false, 0},
+		{checkInterval, true, 0},
+		{noPeersAfter - checkInterval, false, 0},
+		{time.Minute, false, 1},
+		{time.Minute, true, 0},
+		{time.Minute, false, 1},
+	} {
+		if n := run(step.time, step.fine); n != step.want {
+			t.Errorf("step %d: told %d times, want %d", i, n, step.want)
+		}
+	}
+}
+
+// Once the rest of the film is here, no peers are needed.
+func TestLoadedToEnd(t *testing.T) {
+	testkit.CheckLeaks(t)
+	c := film(t, 1*mib, 600*mib)
+	h := openTest(t, c, testkit.Seed(t, c, testkit.Faults{}))
+	h.selectFile(0, plenty)
+	h.read(0, 4*mib)
+	if h.current().loadedToEnd() {
+		t.Error("the start of a long film counts as loaded to the end")
+	}
+	h.read(590*mib, 4*mib)
+	h.eventually(10*time.Second, h.current().loadedToEnd, "the last 10 MiB are not loaded")
+	h.read(100*mib, 4*mib)
+	if h.current().loadedToEnd() {
+		t.Error("still counts as loaded after a seek back")
+	}
+}
+
 func TestMemoryPressure(t *testing.T) {
 	testkit.CheckLeaks(t)
 	c := film(t, 1*mib, 600*mib)
