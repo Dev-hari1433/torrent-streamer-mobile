@@ -1,6 +1,6 @@
 diff -ruN a/peer.go b/peer.go
 --- a/peer.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/peer.go	2026-12-28 02:35:59.430834973 +0000
++++ b/peer.go	2026-12-28 03:40:17.243856339 +0000
 @@ -394,16 +394,6 @@
  
  type peerLocalPublicAddr = IpPort
@@ -20,17 +20,56 @@ diff -ruN a/peer.go b/peer.go
  		p.t.smartBanCache.RecordBlock(p.bannableAddr.Value, req, blockData)
 diff -ruN a/peerconn.go b/peerconn.go
 --- a/peerconn.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/peerconn.go	2026-12-28 02:35:59.429842456 +0000
-@@ -82,7 +82,7 @@
++++ b/peerconn.go	2026-12-28 03:40:17.243657155 +0000
+@@ -82,7 +82,8 @@
  	needRequestUpdate    updateRequestReason
  	updateRequestsTimer  *releasedTimer
  	lastRequestUpdate    time.Time
 -	peakRequests         maxRequests
 +	pipeline             pipeline
++	refused              map[pieceIndex]refusedPiece
  	lastBecameInterested time.Time
  	priorInterest        time.Duration
  
-@@ -774,6 +774,12 @@
+@@ -143,6 +144,8 @@
+ 	// be uploaded.
+ 	unreadPeerRequests map[Request]struct{}
+ 	readyPeerRequests  map[Request]peerRequestData
++	// The order in which to go through them.
++	unreadOrder, readyOrder requestQueue
+ 	// Total peer request data buffered has decreased, so the server can read more.
+ 	peerRequestDataAllocDecreased chansync.BroadcastCond
+ 	// A routine is handling buffering peer request data.
+@@ -424,6 +427,7 @@
+ 	panicif.False(me.wireState.HavePeerRequest(r))
+ 	g.MakeMapIfNilWithCap(&me.unreadPeerRequests, localClientReqq)
+ 	me.unreadPeerRequests[r] = struct{}{}
++	me.unreadOrder.push(r)
+ }
+ 
+ func (cn *PeerConn) choke(msg messageWriter) (more bool) {
+@@ -572,9 +576,19 @@
+ 
+ func (cn *PeerConn) peerSentHave(piece pieceIndex) error {
+ 	added, err := cn.wireState.RecvHave(piece, cn.t.numPiecesOption())
+-	if err != nil || !added {
++	if err != nil {
+ 		return err
+ 	}
++	if _, again := cn.refused[piece]; again {
++		// It has the piece once more.
++		delete(cn.refused, piece)
++		if !added && cn.t.wantPieceIndex(piece) {
++			cn.onNeedUpdateRequests("have")
++		}
++	}
++	if !added {
++		return nil
++	}
+ 	cn.t.incPieceAvailability(piece)
+ 	if cn.t.wantPieceIndex(piece) {
+ 		cn.onNeedUpdateRequests("have")
+@@ -774,6 +788,12 @@
  	if !c.t.havePiece(pieceIndex(r.Index)) {
  		// TODO: Tell the peer we don't have the piece, and reject this request.
  		requestsReceivedForMissingPieces.Add(1)
@@ -43,7 +82,33 @@ diff -ruN a/peerconn.go b/peerconn.go
  		return fmt.Errorf("peer requested piece we don't have: %v", r.Index.Int())
  	}
  	// In v2 and hybrid torrents peers see a file's last piece padded with zeros to the piece length
-@@ -1937,7 +1943,7 @@
+@@ -805,7 +825,7 @@
+ 	c.locker().Lock()
+ again:
+ 	if !c.closed.IsSet() {
+-		for r := range c.unreadPeerRequests {
++		if r, ok := nextRequest(&c.unreadOrder, c.unreadPeerRequests); ok {
+ 			c.servePeerRequest(r)
+ 			goto again
+ 		}
+@@ -898,6 +918,7 @@
+ 	g.MustDelete(c.unreadPeerRequests, r)
+ 	g.MakeMapIfNil(&c.readyPeerRequests)
+ 	c.readyPeerRequests[r] = prd
++	c.readyOrder.push(r)
+ 	c.tickleWriter()
+ }
+ 
+@@ -1540,7 +1561,7 @@
+ 		if !c.unchoke(msg) {
+ 			return false
+ 		}
+-		for r := range c.readyPeerRequests {
++		if r, ok := nextRequest(&c.readyOrder, c.readyPeerRequests); ok {
+ 			now := time.Now()
+ 			res := c.t.cl.config.UploadRateLimiter.ReserveN(now, int(r.Length))
+ 			if !res.OK() {
+@@ -1937,7 +1958,7 @@
  
  // The actual value to use as the maximum outbound requests.
  func (cn *PeerConn) nominalMaxRequests() maxRequests {
@@ -52,7 +117,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  }
  
  // Set the Peer loggers. This is given Client loggers, and later Torrent loggers when the Torrent is
-@@ -2131,11 +2137,15 @@
+@@ -2131,11 +2152,15 @@
  		return true, errors.New("too many outstanding requests")
  	}
  	ppReq := cn.t.requestIndexToRequest(r)
@@ -69,7 +134,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  	}
  	cn.updateExpectingChunks()
  	for _, f := range cn.callbacks.SentRequest {
-@@ -2155,8 +2165,7 @@
+@@ -2155,8 +2180,7 @@
  	}
  	me.onDeletedRequest(r)
  	me.handleCancel(r)
@@ -79,7 +144,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  		me.onNeedUpdateRequests(peerUpdateRequestsPeerCancelReason)
  	}
  }
-@@ -2181,9 +2190,13 @@
+@@ -2181,9 +2205,19 @@
  	r := c.repliedRequest(req, outstanding)
  	if outstanding {
  		c.onDeletedRequest(r)
@@ -91,11 +156,17 @@ diff -ruN a/peerconn.go b/peerconn.go
 +		if c.wantsRefill() {
 +			c.onNeedUpdateRequests("cancel answered")
 +		}
-+	} else if c.numPending() == 0 {
++		return true
++	}
++	// A peer that chokes us rejects everything, which says nothing about the piece.
++	if !c.wireState.PeerChoking() {
++		c.refusedBy(pieceIndex(req.Index), time.Now())
++	}
++	if c.wantsRefill() {
  		c.onNeedUpdateRequests(peerUpdateRequestsRemoteRejectReason)
  	}
  	return true
-@@ -2280,7 +2293,8 @@
+@@ -2280,7 +2314,8 @@
  }
  
  func (p *PeerConn) isLowOnRequests() bool {
@@ -105,7 +176,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  }
  
  // Checks a received chunk against what we asked this peer for, and takes it for the Torrent.
-@@ -2353,10 +2367,12 @@
+@@ -2353,10 +2388,12 @@
  			panicif.NotEq(c.repliedRequest(ppReq, requested), req)
  		}
  		if requested {
@@ -121,8 +192,8 @@ diff -ruN a/peerconn.go b/peerconn.go
  		} else {
 diff -ruN a/pipeline.go b/pipeline.go
 --- a/pipeline.go	1970-01-01 00:00:00.000000000 +0000
-+++ b/pipeline.go	2026-12-28 02:35:59.429156994 +0000
-@@ -0,0 +1,198 @@
++++ b/pipeline.go	2026-12-28 03:40:17.243493195 +0000
+@@ -0,0 +1,199 @@
 +package torrent
 +
 +// Not part of the upstream library. See ../torrent.patch and PATCHES.md.
@@ -244,8 +315,9 @@ diff -ruN a/pipeline.go b/pipeline.go
 +	if p.pipeline.speed >= slowSpeed {
 +		return false
 +	}
++	now := time.Now()
 +	for c := range p.t.conns {
-+		if c.pipeline.speed >= slowSpeed && !c.wireState.PeerChoking() && c.peerHasPiece(piece) {
++		if c.pipeline.speed >= slowSpeed && !c.wireState.PeerChoking() && c.peerHasPiece(piece) && !c.refuses(piece, now) {
 +			return true
 +		}
 +	}
@@ -323,7 +395,7 @@ diff -ruN a/pipeline.go b/pipeline.go
 +}
 diff -ruN a/requesting.go b/requesting.go
 --- a/requesting.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/requesting.go	2026-12-28 02:35:59.430725078 +0000
++++ b/requesting.go	2026-12-28 03:40:17.243832195 +0000
 @@ -49,6 +49,8 @@
  	// Torrent's peers, so if someone else fills them while we're still sorting, our comparisons are
  	// against another peer's states.
@@ -353,7 +425,7 @@ diff -ruN a/requesting.go b/requesting.go
  	requestHeap.pieceStates.Clear()
  	requestHeap.pieceStatesGen = t.requestPieceStates.gen
  	t.logPieceRequestOrder()
-@@ -229,6 +233,10 @@
+@@ -229,6 +233,14 @@
  			if !p.peerHasPiece(pieceIndex) {
  				return true
  			}
@@ -361,10 +433,14 @@ diff -ruN a/requesting.go b/requesting.go
 +				desired.Interested = true
 +				return true
 +			}
++			if p.refuses(pieceIndex, now) {
++				desired.Interested = true
++				return true
++			}
  			requestHeap.pieceStates.Set(pieceIndex, pieceExtra)
  			allowedFast := p.wireState.PeerAllowedFast().Contains(pieceIndex)
  			t.iterUndirtiedRequestIndexesInPiece(&it, pieceIndex, func(r requestStrategy.RequestIndex) {
-@@ -252,48 +260,32 @@
+@@ -252,48 +264,32 @@
  					return
  				}
  				requestingPeer := t.requestingPeer(r)
@@ -425,7 +501,7 @@ diff -ruN a/requesting.go b/requesting.go
  }
  
  // Update requests if there's a reason assigned.
-@@ -379,24 +371,35 @@
+@@ -379,32 +375,35 @@
  	if !p.setInterested(next.Interested) {
  		return
  	}
@@ -454,6 +530,14 @@ diff -ruN a/requesting.go b/requesting.go
 -		req := heap.Pop(requestHeap)
 -		if cap(next.Requests.requestIndexes) != cap(orig) {
 -			panic("changed")
+-		}
+-
+-		// don't add requests on receipt of a reject - because this causes request back
+-		// to potentially permanently unresponsive peers - which just adds network noise.  If
+-		// the peer can handle more requests it will send an "unchoked" message - which
+-		// will cause it to get added back to the request queue
+-		if p.needRequestUpdate == peerUpdateRequestsRemoteRejectReason {
+-			continue
 +		var req RequestIndex
 +		if len(ordered) > 0 {
 +			req, ordered = ordered[0], ordered[1:]
@@ -468,8 +552,8 @@ diff -ruN a/requesting.go b/requesting.go
 +			}
  		}
  
- 		// don't add requests on receipt of a reject - because this causes request back
-@@ -416,17 +419,9 @@
+ 		existing := t.requestingPeer(req)
+@@ -416,17 +415,9 @@
  				continue
  			}
  
@@ -490,7 +574,7 @@ diff -ruN a/requesting.go b/requesting.go
  				continue
  			}
  			t.cancelRequest(req)
-@@ -444,26 +439,8 @@
+@@ -444,26 +435,8 @@
  			"couldn't fill apply entire request state [newRequests=%v]",
  			current.Requests.GetCardinality()-originalRequestCount))
  	}
@@ -519,9 +603,87 @@ diff -ruN a/requesting.go b/requesting.go
  }
  
  // This could be set to 10s to match the unchoke/request update interval recommended by some
+diff -ruN a/serving.go b/serving.go
+--- a/serving.go	1970-01-01 00:00:00.000000000 +0000
++++ b/serving.go	2026-12-28 03:40:17.243507146 +0000
+@@ -0,0 +1,74 @@
++package torrent
++
++// Not part of the upstream library. See ../torrent.patch and PATCHES.md.
++
++import (
++	"time"
++
++	g "github.com/anacrolix/generics"
++)
++
++// requestQueue remembers the order in which requests arrived. Upstream only has the maps that say
++// which requests are waiting, and answers in the random order of a Go map, so that a block may wait
++// behind hundreds that the peer asked for later.
++type requestQueue struct {
++	order []Request
++}
++
++func (me *requestQueue) push(r Request) {
++	me.order = append(me.order, r)
++}
++
++// Returns the oldest request that is still waiting, without removing it. The entries of requests
++// that were answered or cancelled go when they reach the front.
++func nextRequest[T any](me *requestQueue, waiting map[Request]T) (r Request, ok bool) {
++	if len(me.order) > 2*len(waiting)+localClientReqq {
++		// A peer that keeps cancelling and repeating requests must not make this grow.
++		seen := make(map[Request]struct{}, len(waiting))
++		kept := make([]Request, 0, len(waiting))
++		for _, r := range me.order {
++			if g.MapContains(waiting, r) && !g.MapContains(seen, r) {
++				seen[r] = struct{}{}
++				kept = append(kept, r)
++			}
++		}
++		me.order = kept
++	}
++	for len(me.order) > 0 {
++		if r = me.order[0]; g.MapContains(waiting, r) {
++			return r, true
++		}
++		me.order = me.order[1:]
++	}
++	return r, false
++}
++
++const (
++	firstRefusal = time.Second
++	maxRefusal   = 30 * time.Second
++)
++
++// A piece that the peer announced but refused to send, because it doesn't have it anymore or can't
++// send it now.
++type refusedPiece struct {
++	until time.Time
++	wait  time.Duration
++}
++
++// The peer refused a block of the piece without choking us. Ask it for other pieces first, and for
++// this one after a while. The protocol has no message for a piece that a peer no longer has.
++func (p *PeerConn) refusedBy(piece pieceIndex, now time.Time) {
++	last := p.refused[piece]
++	if now.Before(last.until) {
++		return
++	}
++	wait := min(maxRefusal, max(firstRefusal, 2*last.wait))
++	g.MakeMapIfNil(&p.refused)
++	p.refused[piece] = refusedPiece{now.Add(wait), wait}
++}
++
++// Whether the peer refused a block of the piece a short time ago.
++func (p *PeerConn) refuses(piece pieceIndex, now time.Time) bool {
++	last, ok := p.refused[piece]
++	return ok && now.Before(last.until)
++}
 diff -ruN a/torrent.go b/torrent.go
 --- a/torrent.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/torrent.go	2026-12-28 02:35:59.442356433 +0000
++++ b/torrent.go	2026-12-28 03:40:17.246777167 +0000
 @@ -2830,7 +2830,9 @@
  	if t.needData() {
  		return true
@@ -544,7 +706,7 @@ diff -ruN a/torrent.go b/torrent.go
  // Returns an error if a received chunk is out of bounds in some way.
 diff -ruN a/utp.go b/utp.go
 --- a/utp.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/utp.go	2026-12-28 02:35:59.442901600 +0000
++++ b/utp.go	2026-12-28 03:40:17.246974650 +0000
 @@ -29,7 +29,9 @@
  	fc firewallCallback,
  	slogger *slog.Logger,

@@ -115,8 +115,8 @@ class StreamingTest {
         press("Audio and subtitles")
         tap(By.text("Large"))
         // On a phone on its side this is below the edge of the screen.
-        val sheet = find(By.res("tracks")).visibleBounds
-        device.swipe(sheet.centerX(), sheet.bottom - sheet.height() / 5, sheet.centerX(), sheet.top + sheet.height() / 5, 20)
+        val x = find(By.text("Large")).visibleCenter.x
+        device.swipe(x, device.displayHeight * 4 / 5, x, device.displayHeight / 4, 20)
         repeat(2) { tap(By.desc("2 seconds later")) }
         find(By.text("4 s later"))
         shot("tracks")
@@ -318,8 +318,18 @@ class StreamingTest {
             // The first touch shows its buttons.
             val window = device.findObject(By.pkg(APP))?.visibleBounds ?: return@repeat
             device.click(window.centerX(), window.centerY())
-            device.wait(Until.findObject(By.res("com.android.systemui", "dismiss")), 3_000)?.click()
-            Thread.sleep(1_000)
+            val close = device.wait(Until.findObject(By.res("com.android.systemui", "dismiss")), 1_000)
+            if (close != null) {
+                close.click()
+            } else {
+                // Android 8 shows the button to people but not to tests. The window has grown by now.
+                val bounds = Regex("""bounds=\[-?\d+,(-?\d+)]\[(-?\d+),""").find(smallWindow().orEmpty())
+                val (top, right) = bounds?.destructured ?: return@repeat
+                val corner = (24 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
+                device.click(right.toInt() - corner, top.toInt() + corner)
+            }
+            // Its buttons go away, or a touch in the middle would open the whole screen.
+            Thread.sleep(4_000)
         }
         shot("closed")
         await("the film goes on after its window was closed", 15_000) {
@@ -408,10 +418,12 @@ class StreamingTest {
     private fun isPlaying(): Boolean = playback().contains(Regex("""state=(PLAYING\()?3"""))
     private fun speed(): Float? = Regex("""speed=([\d.]+)""").find(playback())?.groupValues?.get(1)?.toFloat()
     /** Before Android 9 the small window is known only by the number of its stack. */
-    private fun isSmall(): Boolean =
-        shell("am stack list").split(Regex("(?=(Stack|RootTask) id=)")).any {
+    private fun smallWindow(): String? =
+        shell("am stack list").split(Regex("(?=(Stack|RootTask) id=)")).firstOrNull {
             APP in it && (it.startsWith("Stack id=4 ") || "pinned" in it)
         }
+
+    private fun isSmall(): Boolean = smallWindow() != null
 
     /** What the window asks for, or null if it leaves the brightness to the phone. */
     private fun brightness(): Float? = shell("dumpsys window windows")

@@ -237,6 +237,10 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 				desired.Interested = true
 				return true
 			}
+			if p.refuses(pieceIndex, now) {
+				desired.Interested = true
+				return true
+			}
 			requestHeap.pieceStates.Set(pieceIndex, pieceExtra)
 			allowedFast := p.wireState.PeerAllowedFast().Contains(pieceIndex)
 			t.iterUndirtiedRequestIndexesInPiece(&it, pieceIndex, func(r requestStrategy.RequestIndex) {
@@ -400,14 +404,6 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 			if cap(next.Requests.requestIndexes) != cap(rest) {
 				panic("changed")
 			}
-		}
-
-		// don't add requests on receipt of a reject - because this causes request back
-		// to potentially permanently unresponsive peers - which just adds network noise.  If
-		// the peer can handle more requests it will send an "unchoked" message - which
-		// will cause it to get added back to the request queue
-		if p.needRequestUpdate == peerUpdateRequestsRemoteRejectReason {
-			continue
 		}
 
 		existing := t.requestingPeer(req)

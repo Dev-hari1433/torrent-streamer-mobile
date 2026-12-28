@@ -96,6 +96,20 @@ done
 sh 'wm dismiss-keyguard'
 # The system's own message about full screen would cover the first video.
 sh 'settings put secure immersive_mode_confirmations confirmed'
+# Nor may messages about other apps cover ours. That ours stops responding is checked in the log.
+sh 'settings put global hide_error_dialogs 1'
+# Android goes on starting for a while, in which even its own screens may not respond.
+settled() {
+  local total idle before_total before_idle
+  read -r before_total before_idle < <(cpu)
+  sleep 5
+  read -r total idle < <(cpu)
+  [ $(((idle - before_idle) * 100)) -ge $(((total - before_total) * 60)) ]
+}
+cpu() { sh 'cat /proc/stat' | awk '$1 == "cpu" { for (i = 2; i <= 9; i++) t += $i; print t, $5 }'; }
+# A slow machine is no fault of the app, so the tests start in any case.
+until_ok 240 'Android is still busy, the tests start anyway' 'settled && settled' || true
+echo "ready after $SECONDS s"
 # Android 8 cannot clear the log, which only makes it longer.
 "$adb" logcat -c || true
 
@@ -241,7 +255,10 @@ changing_network() {
   until_ok 60 'the film did not go on after the changes' playing
 }
 
-no_app_crash() { ! grep -A3 'FATAL EXCEPTION' "$out/logcat.txt" | grep "Process: $app,"; }
+no_app_crash() {
+  ! grep -A3 'FATAL EXCEPTION' "$out/logcat.txt" | grep "Process: $app," &&
+    ! grep -E "ANR in $app( |\$)" "$out/logcat.txt"
+}
 
 failed=$screens
 check() { # <function> <what it shows>
@@ -256,7 +273,7 @@ check memory_pressure 'a film survives a shortage of memory'
 check changing_network 'a film survives quick changes of the network and flight mode'
 check zero_trace 'repeated films leave nothing behind'
 check private_log 'no link, token, address or title is in the log'
-check no_app_crash 'the app did not crash'
+check no_app_crash 'the app did not crash and always responded'
 [ $screens = 0 ] || echo 'error: the tests of the screens failed, see above' >&2
 [ $failed = 0 ] || exit 1
 echo PASS

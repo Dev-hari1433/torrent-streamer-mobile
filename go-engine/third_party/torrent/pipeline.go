@@ -119,8 +119,9 @@ func (p *PeerConn) leaveToFaster(piece pieceIndex, slowSpeed float64) bool {
 	if p.pipeline.speed >= slowSpeed {
 		return false
 	}
+	now := time.Now()
 	for c := range p.t.conns {
-		if c.pipeline.speed >= slowSpeed && !c.wireState.PeerChoking() && c.peerHasPiece(piece) {
+		if c.pipeline.speed >= slowSpeed && !c.wireState.PeerChoking() && c.peerHasPiece(piece) && !c.refuses(piece, now) {
 			return true
 		}
 	}

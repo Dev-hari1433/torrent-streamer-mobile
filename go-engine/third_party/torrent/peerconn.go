@@ -83,6 +83,7 @@ type PeerConn struct {
 	updateRequestsTimer  *releasedTimer
 	lastRequestUpdate    time.Time
 	pipeline             pipeline
+	refused              map[pieceIndex]refusedPiece
 	lastBecameInterested time.Time
 	priorInterest        time.Duration
 
@@ -143,6 +144,8 @@ type PeerConn struct {
 	// be uploaded.
 	unreadPeerRequests map[Request]struct{}
 	readyPeerRequests  map[Request]peerRequestData
+	// The order in which to go through them.
+	unreadOrder, readyOrder requestQueue
 	// Total peer request data buffered has decreased, so the server can read more.
 	peerRequestDataAllocDecreased chansync.BroadcastCond
 	// A routine is handling buffering peer request data.
@@ -424,6 +427,7 @@ func (me *PeerConn) addPeerRequest(r Request) {
 	panicif.False(me.wireState.HavePeerRequest(r))
 	g.MakeMapIfNilWithCap(&me.unreadPeerRequests, localClientReqq)
 	me.unreadPeerRequests[r] = struct{}{}
+	me.unreadOrder.push(r)
 }
 
 func (cn *PeerConn) choke(msg messageWriter) (more bool) {
@@ -572,8 +576,18 @@ func (cn *PeerConn) handleOnNeedUpdateRequests() {
 
 func (cn *PeerConn) peerSentHave(piece pieceIndex) error {
 	added, err := cn.wireState.RecvHave(piece, cn.t.numPiecesOption())
-	if err != nil || !added {
+	if err != nil {
 		return err
+	}
+	if _, again := cn.refused[piece]; again {
+		// It has the piece once more.
+		delete(cn.refused, piece)
+		if !added && cn.t.wantPieceIndex(piece) {
+			cn.onNeedUpdateRequests("have")
+		}
+	}
+	if !added {
+		return nil
 	}
 	cn.t.incPieceAvailability(piece)
 	if cn.t.wantPieceIndex(piece) {
@@ -811,7 +825,7 @@ func (c *PeerConn) peerRequestServer() {
 	c.locker().Lock()
 again:
 	if !c.closed.IsSet() {
-		for r := range c.unreadPeerRequests {
+		if r, ok := nextRequest(&c.unreadOrder, c.unreadPeerRequests); ok {
 			c.servePeerRequest(r)
 			goto again
 		}
@@ -904,6 +918,7 @@ func (c *PeerConn) servePeerRequest(r Request) {
 	g.MustDelete(c.unreadPeerRequests, r)
 	g.MakeMapIfNil(&c.readyPeerRequests)
 	c.readyPeerRequests[r] = prd
+	c.readyOrder.push(r)
 	c.tickleWriter()
 }
 
@@ -1546,7 +1561,7 @@ another:
 		if !c.unchoke(msg) {
 			return false
 		}
-		for r := range c.readyPeerRequests {
+		if r, ok := nextRequest(&c.readyOrder, c.readyPeerRequests); ok {
 			now := time.Now()
 			res := c.t.cl.config.UploadRateLimiter.ReserveN(now, int(r.Length))
 			if !res.OK() {
@@ -2196,7 +2211,13 @@ func (c *PeerConn) remoteRejectedRequest(req Request) bool {
 		if c.wantsRefill() {
 			c.onNeedUpdateRequests("cancel answered")
 		}
-	} else if c.numPending() == 0 {
+		return true
+	}
+	// A peer that chokes us rejects everything, which says nothing about the piece.
+	if !c.wireState.PeerChoking() {
+		c.refusedBy(pieceIndex(req.Index), time.Now())
+	}
+	if c.wantsRefill() {
 		c.onNeedUpdateRequests(peerUpdateRequestsRemoteRejectReason)
 	}
 	return true
