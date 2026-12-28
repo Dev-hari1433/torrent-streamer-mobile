@@ -34,8 +34,9 @@ func TestArrangeNeverExceedsRing(t *testing.T) {
 		pos := file.Begin + rng.IntN(file.End-file.Begin)
 		center := file.Begin + rng.IntN(file.End-file.Begin)
 		aux := rng.IntN(file.End+20) - 1
+		pin := rng.IntN(file.End+1) - 1
 		starting := rng.IntN(2) == 0
-		l, _ := arrange(plan, file, pos, starting, aux, rng.IntN(plan.Trailing+1), center)
+		l, _ := arrange(plan, file, pos, starting, aux, pin, rng.IntN(plan.Trailing+1), center)
 		if got := count(l.keep()); got > n-plan.Spare {
 			t.Fatalf("case %d: %d pieces kept in %d slots: %+v", i, got, n, l)
 		}
@@ -52,14 +53,14 @@ func TestArrangeNeverExceedsRing(t *testing.T) {
 func TestArrangeKeepsHeadWhileTailIsRead(t *testing.T) {
 	plan := ringstore.Plan{Slots: 16, Trailing: 2, Anchor: 2, Spare: 1}
 	file := ringstore.Range{Begin: 0, End: 100}
-	l, center := arrange(plan, file, 99, true, -1, 2, 0)
+	l, center := arrange(plan, file, 99, true, -1, -1, 2, 0)
 	if center != 0 || !l.forward.Contains(0) || l.blocking != 99 {
 		t.Errorf("starting: center %d, %+v", center, l)
 	}
 	if p := priorities(l, 1<<20, func(int) bool { return false }); p[99] != types.PiecePriorityNow {
 		t.Errorf("blocking piece has priority %v", p[99])
 	}
-	if l, center = arrange(plan, file, 99, false, -1, 2, 0); center != 99 || l.forward != (ringstore.Range{Begin: 99, End: 100}) {
+	if l, center = arrange(plan, file, 99, false, -1, -1, 2, 0); center != 99 || l.forward != (ringstore.Range{Begin: 99, End: 100}) {
 		t.Errorf("after start: center %d, %+v", center, l)
 	}
 }
@@ -108,6 +109,9 @@ func (f *fakePieces) SetPriority(i int, p types.PiecePriority) {
 	}
 }
 func (f *fakePieces) Refresh(i int) { f.log = append(f.log, fmt.Sprintf("refresh %d", i)) }
+func (f *fakePieces) Forget(i int)  { f.log = append(f.log, fmt.Sprintf("forget %d", i)) }
+func (f *fakePieces) Hold()         {}
+func (f *fakePieces) Release()      {}
 
 func newTest(t *testing.T, plan ringstore.Plan, pieces int) (*Scheduler, *fakePieces, *[]Update) {
 	t.Helper()
@@ -151,6 +155,32 @@ func TestPassMovesPriorities(t *testing.T) {
 	}
 }
 
+// The player gets the index at the end of the file again at every jump.
+func TestIndexPieceIsKept(t *testing.T) {
+	plan := ringstore.Plan{Mode: ringstore.ModeRAM, PieceLength: 16 << 10, Slots: 12, Trailing: 1, Anchor: 2, Spare: 1}
+	s, f, _ := newTest(t, plan, 100)
+	s.pass()
+	s.SetPosition(98)
+	s.pass()
+	s.SetPosition(0)
+	s.ReleaseAnchor()
+	s.pass()
+	s.SetPosition(50)
+	f.log = nil
+	s.pass()
+	if f.prios[98] == 0 || f.prios[99] != 0 || len(f.prios) != 10 {
+		t.Errorf("after a jump: %v", f.prios)
+	}
+	if !slices.Contains(f.log, "forget 50") || slices.Contains(f.log, "forget 98") {
+		t.Errorf("only new pieces may lose their blocks: %v", f.log)
+	}
+	s.Shrink(ringstore.MinSlots)
+	s.pass()
+	if f.prios[98] != 0 || f.prios[50] == 0 {
+		t.Errorf("a small ring has no room for it: %v", f.prios)
+	}
+}
+
 func TestPositionIsClampedAndCoalesced(t *testing.T) {
 	plan := ringstore.Plan{Mode: ringstore.ModeRAM, PieceLength: 16 << 10, Slots: 10, Trailing: 1, Anchor: 1, Spare: 1}
 	s, _, updates := newTest(t, plan, 100)
@@ -167,6 +197,35 @@ func TestPositionIsClampedAndCoalesced(t *testing.T) {
 	}
 }
 
+// On a phone that changes networks, everything stops for a moment.
+func TestSilentPeers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		speed   int64 // of the other peer
+		latency time.Duration
+		held    time.Duration
+		want    int
+	}{
+		"silent while another delivers":   {100, 0, 800 * time.Millisecond, 1},
+		"silent like the other":           {0, 0, 800 * time.Millisecond, 0},
+		"asked a moment ago":              {100, 0, 600 * time.Millisecond, 0},
+		"far away, so it needs more time": {100, 400 * time.Millisecond, 800 * time.Millisecond, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var s SlowPeers[string]
+			now := time.Now()
+			var got []string
+			for i := range int64(5) {
+				got = s.Check(now.Add(time.Duration(i)*200*time.Millisecond), []Peer[string]{
+					{"good", 50 + tc.speed*i, tc.held, 0}, {"dead", 0, tc.held, tc.latency},
+				})
+			}
+			if len(got) != tc.want {
+				t.Errorf("closed %v", got)
+			}
+		})
+	}
+}
+
 func TestSlowPeers(t *testing.T) {
 	const long = 10 * time.Second
 	type peers = []Peer[string]
@@ -174,16 +233,18 @@ func TestSlowPeers(t *testing.T) {
 		at   func(sec int64) peers
 		want []string // closed at second 3
 	}{
-		"never delivered":               {func(s int64) peers { return peers{{"good", 100 * s, 0}, {"dead", 0, long}} }, []string{"dead"}},
-		"delivered once, then stopped":  {func(s int64) peers { return peers{{"good", 100 * s, 0}, {"dead", 50, long}} }, []string{"dead"}},
-		"far slower than the best":      {func(s int64) peers { return peers{{"good", 100 * s, 0}, {"slow", 10 * s, long}} }, []string{"slow"}},
-		"about as fast":                 {func(s int64) peers { return peers{{"good", 100 * s, 0}, {"ok", 40 * s, long}} }, nil},
-		"owes nothing":                  {func(s int64) peers { return peers{{"good", 100 * s, 0}, {"idle", 0, 0}} }, nil},
-		"owes since a moment":           {func(s int64) peers { return peers{{"good", 100 * s, 0}, {"new", 0, time.Second}} }, nil},
-		"nobody has delivered":          {func(s int64) peers { return peers{{"a", 0, long}, {"b", 0, long}} }, nil},
-		"the only one that ever worked": {func(s int64) peers { return peers{{"a", 70, long}, {"b", 0, 0}} }, nil},
-		"keeps one of two stopped":      {func(s int64) peers { return peers{{"a", 70, long}, {"b", 90, long}} }, []string{"a"}},
-		"two at most":                   {func(s int64) peers { return peers{{"good", 9 * s, 0}, {"a", 0, long}, {"b", 0, long}, {"c", 0, long}} }, []string{"a", "b"}},
+		"never delivered":               {func(s int64) peers { return peers{{"good", 100 * s, 0, 0}, {"dead", 0, long, 0}} }, []string{"dead"}},
+		"delivered once, then stopped":  {func(s int64) peers { return peers{{"good", 100 * s, 0, 0}, {"dead", 50, long, 0}} }, []string{"dead"}},
+		"far slower than the best":      {func(s int64) peers { return peers{{"good", 100 * s, 0, 0}, {"slow", 10 * s, long, 0}} }, []string{"slow"}},
+		"about as fast":                 {func(s int64) peers { return peers{{"good", 100 * s, 0, 0}, {"ok", 40 * s, long, 0}} }, nil},
+		"owes nothing":                  {func(s int64) peers { return peers{{"good", 100 * s, 0, 0}, {"idle", 0, 0, 0}} }, nil},
+		"owes since a moment":           {func(s int64) peers { return peers{{"good", 100 * s, 0, 0}, {"new", 0, time.Second / 2, 0}} }, nil},
+		"nobody has delivered":          {func(s int64) peers { return peers{{"a", 0, long, 0}, {"b", 0, long, 0}} }, nil},
+		"the only one that ever worked": {func(s int64) peers { return peers{{"a", 70, long, 0}, {"b", 0, 0, 0}} }, nil},
+		"keeps one of two stopped":      {func(s int64) peers { return peers{{"a", 70, long, 0}, {"b", 90, long, 0}} }, []string{"a"}},
+		"two at most": {func(s int64) peers {
+			return peers{{"good", 9 * s, 0, 0}, {"a", 0, long, 0}, {"b", 0, long, 0}, {"c", 0, long, 0}}
+		}, []string{"a", "b"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var s SlowPeers[string]

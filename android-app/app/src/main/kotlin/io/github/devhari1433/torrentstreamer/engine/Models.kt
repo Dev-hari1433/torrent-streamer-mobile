@@ -21,8 +21,9 @@ data class EngineConfig(
     val enableDht: Boolean = true,
     val enablePex: Boolean = true,
     val enableLsd: Boolean = true,
-    val enableUtp: Boolean = true,
-    val maxPeers: Int = 160,
+    val transport: String = "AUTO",
+    val fastSeek: Boolean = true,
+    val maxPeers: Int = 200,
     val telemetryIntervalMs: Int = 1000,
     // The library logs infohashes.
     val logLevel: String = "off",
@@ -110,7 +111,13 @@ data class Telemetry(
     /** Peers that send data now, and peers that refuse to for the moment. */
     val peersActive: Int = 0,
     val peersChoked: Int = 0,
+    /** The fastest peers, which get the piece that the player waits for. */
+    val peersFast: Int = 0,
     val prebufferPct: Int = 0,
+    /** How much of what the player needs after a jump has arrived. */
+    val seekPct: Int = 0,
+    /** How long the engine took to deliver the first byte after the last jump. */
+    val lastSeekMs: Long = 0,
     val cacheUsedMB: Double = 0.0,
     val cacheCapMB: Double = 0.0,
     val bufferedAheadMB: Double = 0.0,

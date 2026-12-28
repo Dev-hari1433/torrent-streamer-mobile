@@ -14,8 +14,8 @@ class RecoveryPolicy {
     /**
      * @param sound true if the sound caused the error and is not off already.
      * @param lasting true if the same error is certain to come again.
-     * @param taken true if Android gave the decoder to another app. That says nothing about
-     * the film, and can happen several times while the user switches between apps.
+     * @param taken true if Android gave the decoder to another app, or the data was damaged on the
+     * way. That says nothing about the film, and can happen several times in a row.
      */
     fun next(sound: Boolean, lasting: Boolean, nowMs: Long, taken: Boolean = false): Recovery {
         val last = lastTryMs
@@ -42,6 +42,19 @@ class RecoveryPolicy {
     }
 }
 
+/** Measures jumps, from the wish of the user until the film goes on. */
+class SeekTimer {
+    private var sinceMs: Long? = null
+
+    /** Another jump before the end of the last one starts the time anew. */
+    fun start(nowMs: Long) {
+        sinceMs = nowMs
+    }
+
+    /** Returns the time that the jump took, or null if there was none. */
+    fun finish(nowMs: Long): Long? = sinceMs?.let { nowMs - it }.also { sinceMs = null }
+}
+
 /**
  * Notices a decoder that hangs: the player waits although plenty is buffered. Nothing
  * reports this as an error. Call [check] regularly.
@@ -63,7 +76,7 @@ class HangDetector {
     }
 
     private companion object {
-        /** Media3 starts to play with 2 seconds. */
+        /** Media3 starts to play with 1.5 seconds at most. */
         const val ENOUGH_MS = 5_000L
         const val HANG_MS = 8_000L
     }

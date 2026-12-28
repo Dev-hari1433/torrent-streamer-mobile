@@ -87,7 +87,7 @@ type harness struct {
 func testConfig(t testing.TB, rec *recorder) Config {
 	return Config{
 		CacheDir: t.TempDir(), Upload: rate.NewLimiter(rate.Inf, 1<<20), PEX: true, UTP: true,
-		MaxPeers: 100, TelemetryInterval: 200 * time.Millisecond,
+		MaxPeers: 100, TelemetryInterval: 200 * time.Millisecond, FastSeek: true,
 		Logger: slog.New(slog.DiscardHandler), Emit: rec.emit,
 		Tune: func(c *torrent.ClientConfig) {
 			l := testkit.ClientConfig()
@@ -796,7 +796,7 @@ func TestRefusals(t *testing.T) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}
-	big := testkit.NewContent(t, "Film.mkv", 128*mib, 1, testkit.File{Size: 4 << 30})
+	big := testkit.NewContent(t, "Film.mkv", 1024*mib, 1, testkit.File{Size: 8 << 30})
 	h := openTest(t, big, nil)
 	if _, err := h.SelectFile(0, plenty, 0); codeOf(err) != PieceTooLarge {
 		t.Error(err)

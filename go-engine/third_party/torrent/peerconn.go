@@ -17,7 +17,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/RoaringBitmap/roaring/v2"
 	"github.com/anacrolix/chansync"
@@ -1530,6 +1529,9 @@ func (c *PeerConn) uploadAllowed() bool {
 	if c.t.dataUploadDisallowed {
 		return false
 	}
+	if c.t.uploadSlots != nil && !g.MapContains(c.t.uploadSlots, c) {
+		return false
+	}
 	if c.t.seeding() {
 		return true
 	}
@@ -2157,11 +2159,7 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 	due := now.Add(cn.expectedDelay())
 	panicif.False(cn.wireState.SentRequest(ppReq))
 	cn.requestIndexes().Requests.Add(r)
-	cn.t.requestState[r] = requestState{
-		peer: weak.Make(cn),
-		when: now,
-		due:  due,
-	}
+	cn.t.beginRequest(r, cn, now, due)
 	cn.updateExpectingChunks()
 	for _, f := range cn.callbacks.SentRequest {
 		f(PeerRequestEvent{cn, ppReq})
@@ -2229,11 +2227,7 @@ func (c *PeerConn) onDeletedRequest(r RequestIndex) {
 		f(PeerRequestEvent{c, c.t.requestIndexToRequest(r)})
 	}
 	c.updateExpectingChunks()
-	// TODO: Can't this happen if a request is stolen?
-	if c.t.requestingPeer(r) != c {
-		panic("only one peer should have a given request at a time")
-	}
-	delete(c.t.requestState, r)
+	c.t.endRequest(r, c)
 }
 
 // Our request and cancel indexes, for the request strategy.
@@ -2389,7 +2383,7 @@ func (c *PeerConn) checkReceivedChunk(req RequestIndex, msg *pp.Message, ppReq R
 		}
 		if requested {
 			now := time.Now()
-			c.pipeline.received(now, len(msg.Piece), now.Sub(c.t.requestState[req].when), c.wireState.NumRequests())
+			c.pipeline.received(now, len(msg.Piece), now.Sub(c.t.requestedAt(req, c)), c.wireState.NumRequests())
 			c.onDeletedRequest(req)
 		}
 		if intended {

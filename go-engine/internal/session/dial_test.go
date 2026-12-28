@@ -76,7 +76,7 @@ func TestStopEndsDials(t *testing.T) {
 	inner := stuckDialer{make(chan struct{})}
 	done := make(chan error)
 	go func() {
-		_, err := peerDialer{inner, bound{ctx}}.Dial(context.Background(), "x")
+		_, err := peerDialer{inner, bound{ctx}, &transport{}}.Dial(context.Background(), "x")
 		done <- err
 	}()
 	<-inner.started
@@ -96,7 +96,7 @@ func TestDeadlineCanBeSetAfterTheStop(t *testing.T) {
 	addr, conns := silent(t)
 	ctx, stop := context.WithCancel(t.Context())
 	d := torrent.NetworkDialer{Network: "tcp4", Dialer: &net.Dialer{}}
-	c, err := peerDialer{d, bound{ctx}}.Dial(t.Context(), addr.String())
+	c, err := peerDialer{d, bound{ctx}, &transport{}}.Dial(t.Context(), addr.String())
 	if err != nil {
 		t.Fatal(err)
 	}

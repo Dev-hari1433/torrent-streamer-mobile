@@ -27,12 +27,21 @@ const (
 
 	minAvailForRAM = 3 * gib / 2
 	maxRAMRing     = 350 * mib
-	smallDiskRing  = 200 * mib
-	maxDiskRing    = 250 * mib
+	// On phones with plenty of memory, for films from bigFile on.
+	bigRAMRing    = 512 * mib
+	bigFile       = int64(25_000_000_000)
+	bigTotal      = int64(7_000_000_000) // What a phone sold with 8 GB reports.
+	bigAvail      = 3 * gib
+	smallDiskRing = 200 * mib
+	maxDiskRing   = 250 * mib
+	// Torrents with huge pieces need MinSlots of them, whatever that takes. They stay in memory
+	// only if this many such rings would fit.
+	hugeRingShare = 4
+	hugeRing      = 4 * gib
 )
 
 var (
-	// ErrPieceTooLarge means fewer than MinSlots pieces fit in the largest allowed ring.
+	// ErrPieceTooLarge means that MinSlots pieces would take more than hugeRing.
 	ErrPieceTooLarge = errors.New("piece length too large for the ring")
 	errBadPlanInput  = errors.New("file size and piece length must be positive")
 )
@@ -40,6 +49,7 @@ var (
 // Memory is what the platform measured before the stream starts.
 type Memory struct {
 	AvailBytes        int64
+	TotalBytes        int64 // 0 if unknown
 	LowMemory         bool
 	LowRAMDevice      bool
 	LastExitWasMemory bool
@@ -80,6 +90,18 @@ func (p Plan) WithSlots(n int) Plan {
 	return p
 }
 
+// SlotsUnder returns how many slots to keep when the system runs short of memory. Rings on disk
+// do not take any.
+func (p Plan) SlotsUnder(critical bool) int {
+	switch {
+	case critical:
+		return min(p.Slots, MinSlots)
+	case p.Mode == ModeRAM && p.RingBytes() > maxRAMRing:
+		return max(MinSlots, int(maxRAMRing/p.PieceLength))
+	}
+	return p.Slots
+}
+
 // NewPlan sizes the ring. spanPieces is the number of torrent pieces that the file
 // touches, which can exceed fileBytes/pieceLength when the file starts mid-piece.
 func NewPlan(fileBytes, pieceLength int64, spanPieces int, mem Memory) (Plan, error) {
@@ -93,13 +115,22 @@ func NewPlan(fileBytes, pieceLength int64, spanPieces int, mem Memory) (Plan, er
 			mode = ModeRAM
 		}
 	}
-	target, limit := ramTarget(fileBytes), maxRAMRing
+	least := MinSlots * pieceLength
+	if least > hugeRing {
+		return Plan{}, ErrPieceTooLarge
+	}
+	if mode == ModeRAM && least > maxRAMRing && mem.AvailBytes < hugeRingShare*least {
+		mode = ModeDisk
+	}
+	target := ramTarget(fileBytes)
+	if fileBytes >= bigFile && mem.TotalBytes >= bigTotal && mem.AvailBytes >= bigAvail {
+		target = bigRAMRing
+	}
 	if mode == ModeDisk {
 		target = smallDiskRing
 		if fileBytes >= 20*gib {
 			target = maxDiskRing
 		}
-		limit = maxDiskRing
 	}
 	if whole := int64(spanPieces + 1); whole <= target/pieceLength {
 		return Plan{
@@ -107,11 +138,7 @@ func NewPlan(fileBytes, pieceLength int64, spanPieces int, mem Memory) (Plan, er
 			Spare: 1, WholeFile: true,
 		}, nil
 	}
-	ring := max(target, MinSlots*pieceLength)
-	if ring > limit {
-		return Plan{}, ErrPieceTooLarge
-	}
-	n := int(ring / pieceLength)
+	n := int(max(target, least) / pieceLength)
 	tail := int(math.Ceil(0.02 * float64(fileBytes) / float64(pieceLength)))
 	return Plan{
 		Mode: mode, PieceLength: pieceLength, Slots: n,

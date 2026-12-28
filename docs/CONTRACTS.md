@@ -63,6 +63,10 @@ func (e *Engine) SelectFile(sessionID string, fileIndex int32, policyJSON string
 // Until the first call the engine downloads nothing.
 func (e *Engine) SetNetwork(networkJSON string) error
 
+// SetFastSeek chooses whether the player gets data before its hash check, except at the start.
+// It applies at once, also to the current stream.
+func (e *Engine) SetFastSeek(on bool) error
+
 // SetUploadLimit changes the upload cap at once, also for the current stream.
 // 0 removes it. Otherwise the minimum is 16384.
 func (e *Engine) SetUploadLimit(bytesPerSec int64) error
@@ -98,6 +102,7 @@ interface TorrentEngine {
     suspend fun setNetwork(state: NetworkState)
     suspend fun setMemoryPressure(level: Int)
     suspend fun setUploadLimit(bytesPerSec: Long)
+    suspend fun setFastSeek(on: Boolean)
     suspend fun stop()
 }
 ```
@@ -123,15 +128,18 @@ interface TorrentEngine {
   "enableDht": true,
   "enablePex": true,
   "enableLsd": true,
-  "enableUtp": true,
+  "transport": "AUTO",
+  "fastSeek": true,
   "uploadLimitBytesPerSec": 4194304,
-  "maxPeers": 160,
+  "maxPeers": 200,
   "telemetryIntervalMs": 1000,
   "logLevel": "warn"
 }
 ```
 
 `uploadLimitBytesPerSec: 0` means no limit. The values above are also the defaults for missing fields.
+
+`transport` is `AUTO` (TCP first), `TCP` (uTP only as a last resort) or `UTP` (uTP first). `"enableUtp": false` switches uTP off altogether, which the app does not use.
 
 `listenPort: 0` chooses a random BitTorrent port. The library default of 42069 is not used, as a fixed port can clash and identifies the app.
 
@@ -319,7 +327,7 @@ The Phase 2 server must pass: each row of 2.3 and 2.5; offsets above 4 GiB; the 
 | `STATE` | `{"from": "PREBUFFERING", "to": "STREAMING", "reason": "PLAYHEAD_READY"}` |
 | `METADATA_READY` | Section 3.2 |
 | `TELEMETRY` | Section 3.3 |
-| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK`. Go sends `NO_PEERS` (none for 20 seconds, while a part of the file from the playhead to its end is missing) and `RING_SHRUNK`; Kotlin adds the other two, as only it knows the duration and restarts the stream in another mode. Kotlin also has its own notices for low storage, a large file in DISK mode, and an unsupported sound format |
+| `NOTICE` | `{"code": "SLOWER_THAN_BITRATE"}`, also `NO_PEERS`, `MODE_CHANGED`, `RING_SHRUNK`, `BAD_DATA`. Go sends `BAD_DATA` (a piece failed its hash check after the player had got bytes of it; Kotlin makes the player read again), `NO_PEERS` (none for 20 seconds, while a part of the file from the playhead to its end is missing) and `RING_SHRUNK`; Kotlin adds the other two, as only it knows the duration and restarts the stream in another mode. Kotlin also has its own notices for low storage, a large file in DISK mode, and an unsupported sound format |
 | `ERROR` | `{"code": "E_META_TIMEOUT", "fatal": true}` |
 
 States: `IDLE`, `RESOLVING_META`, `SELECTING_FILE`, `PREBUFFERING`, `STREAMING`, `SEEKING`, `STOPPING`, `CLEANED_UP`.
@@ -364,7 +372,10 @@ Sent every `telemetryIntervalMs` while a session is active.
   "peersUtp": 23,
   "peersActive": 31,
   "peersChoked": 40,
+  "peersFast": 6,
   "prebufferPct": 100,
+  "seekPct": 100,
+  "lastSeekMs": 240,
   "cacheUsedMB": 302.0,
   "cacheCapMB": 335.5,
   "bufferedAheadMB": 234.9,
@@ -389,6 +400,9 @@ Sent every `telemetryIntervalMs` while a session is active.
 | `peersActive` | Peers that we await data from |
 | `peersChoked` | Peers that refuse us data for now |
 | `ringFillMBps` | Rate at which verified pieces enter the ring, 3-second moving average |
+| `peersFast` | Peers with at least a quarter of the speed of the fastest one, which get the piece that the player waits for |
+| `seekPct` | How much of the next 2 MiB from the target of the last jump is here, 0 to 100. With `fastSeek` off, of the piece instead. While the player's piece is missing, telemetry comes every 250 ms |
+| `lastSeekMs` | The time from the last jump outside the ring to its first byte. The app shows the longer time until the film goes on |
 | `blockingWaitMs` | The longest time the player waited for a piece since the last sample |
 | `prebufferPct` | Verified share of the pieces that end `PREBUFFERING` (playhead and next, or one piece of 32 MiB or more), 0 to 100. Fixed at 100 once streaming |
 | `bufferedAheadMB` | Verified bytes contiguous from the playhead |

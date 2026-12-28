@@ -225,6 +225,8 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 	t.logPieceRequestOrder()
 	// Caller-provided allocation for roaring bitmap iteration.
 	var it typedRoaring.Iterator[RequestIndex]
+	// Blocks of the piece in focus that come after those of the piece behind it.
+	var later []RequestIndex
 	t.getRequestablePieces(
 		func(ih metainfo.Hash, pieceIndex int, pieceExtra requestStrategy.PieceRequestOrderState) bool {
 			if ih != *t.canonicalShortInfohash() {
@@ -243,6 +245,8 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 			}
 			requestHeap.pieceStates.Set(pieceIndex, pieceExtra)
 			allowedFast := p.wireState.PeerAllowedFast().Contains(pieceIndex)
+			focused := t.focus.on && pieceIndex == t.focus.piece
+			var missing []RequestIndex
 			t.iterUndirtiedRequestIndexesInPiece(&it, pieceIndex, func(r requestStrategy.RequestIndex) {
 				if !allowedFast {
 					// We must signal interest to request this. TODO: We could set interested if the
@@ -263,20 +267,32 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 					// Can't re-request while awaiting acknowledgement.
 					return
 				}
-				requestingPeer := t.requestingPeer(r)
-				if requestingPeer == p {
+				if p.requestIndexes().Requests.Contains(r) {
 					// Outstanding already. Considering it again would only slow the heap down.
 					return
 				}
+				if focused {
+					missing = append(missing, r)
+					return
+				}
+				requestingPeer := t.requestingPeer(r)
 				if requestingPeer == nil || p.canHurry(pieceExtra.Priority, r, now) {
 					if len(requestHeap.requestIndexes) < candidateLimit {
 						requestHeap.requestIndexes = append(requestHeap.requestIndexes, r)
 					}
 				}
 			})
+			if focused {
+				missing, later = p.focusOrder(missing, now)
+				requestHeap.requestIndexes = append(requestHeap.requestIndexes, missing...)
+			} else if later != nil && pieceIndex == t.focus.piece+1 {
+				requestHeap.requestIndexes = append(requestHeap.requestIndexes, later...)
+				later = nil
+			}
 			return len(requestHeap.requestIndexes) < candidateLimit
 		},
 	)
+	requestHeap.requestIndexes = append(requestHeap.requestIndexes, later...)
 	if !t.hasActiveWebseedRequests() {
 		requestHeap.ordered = len(requestHeap.requestIndexes)
 	}
@@ -303,7 +319,7 @@ func (p *PeerConn) maybeUpdateActualRequestState() {
 // Updates requests right now with the given reason. Clobbers any deferred reason if there was one.
 // Does all the necessary checks and includes profiler tags to assign the overhead.
 func (p *PeerConn) updateRequestsWithReason(reason updateRequestReason) {
-	if p.closed.IsSet() {
+	if p.closed.IsSet() || p.t.holdRequests {
 		return
 	}
 	if reason == peerUpdateRequestsTimerReason {
@@ -417,10 +433,17 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 
 			// Upstream also moves requests to connections with shorter queues, whatever the piece.
 			// Here only pieces that are needed soon are worth asking for twice.
-			if !p.canHurry(t.piece(t.pieceIndexOfRequestIndex(req)).purePriority(), req, now) {
+			piece := t.pieceIndexOfRequestIndex(req)
+			if t.focus.on && piece == t.focus.piece {
+				// Both may answer, and whoever comes second is cancelled.
+				if !p.canCopy(req, now) {
+					continue
+				}
+			} else if !p.canHurry(t.piece(piece).purePriority(), req, now) {
 				continue
+			} else {
+				t.cancelRequest(req)
 			}
-			t.cancelRequest(req)
 		}
 		more = p.mustRequest(req)
 		if !more {

@@ -38,6 +38,7 @@ type slot struct {
 	retired  bool
 	disabled bool
 	verified bool
+	served   bool // bytes went to the player before the hash check
 	present  []uint64
 	nPresent int
 }
@@ -61,6 +62,12 @@ type Store struct {
 	pins    int
 	idle    chan struct{} // set while deactivating; closed when pins reaches 0
 	evicted map[int]struct{}
+
+	// arrival is closed at the next change of what can be read. It is nil while nobody waits.
+	arrival chan struct{}
+	// doubtful holds pieces that failed their check after the player had got bytes of them.
+	doubtful map[int]struct{}
+	corrupt  int // such failures not yet taken by TakeCorrupt
 
 	changes   chan struct{}
 	discarded atomic.Int64
@@ -109,6 +116,7 @@ func (s *Store) Activate(plan Plan, cacheDir string) error {
 		s.slots[i] = slot{piece: -1, present: make([]uint64, words)}
 	}
 	s.maxUsed = 0
+	s.doubtful, s.corrupt = map[int]struct{}{}, 0
 	s.failed.Store(0)
 	s.capacity.Store(int64(plan.Slots-plan.Trailing) * plan.PieceLength)
 	return nil
@@ -127,6 +135,7 @@ func (s *Store) Deactivate(timeout time.Duration) error {
 	s.capacity.Store(0)
 	s.window = nil
 	s.evictLocked()
+	s.arrivedLocked()
 	back, idle := s.back, make(chan struct{})
 	if s.pins == 0 {
 		close(idle)
@@ -256,7 +265,7 @@ func (s *Store) freeIfIdleLocked(i int) {
 	if !sl.retired || sl.pins > 0 {
 		return
 	}
-	sl.retired, sl.verified, sl.piece, sl.nPresent = false, false, -1, 0
+	sl.retired, sl.verified, sl.served, sl.piece, sl.nPresent = false, false, false, -1, 0
 	clear(sl.present)
 	if sl.disabled {
 		_ = s.back.release(i)
@@ -372,6 +381,105 @@ func (s *Store) claimLocked(p int) (int, bool) {
 	return 0, false
 }
 
+func (s *Store) arrivedLocked() {
+	if s.arrival != nil {
+		close(s.arrival)
+		s.arrival = nil
+	}
+}
+
+// Arrival returns a channel that is closed once more can be read than now.
+func (s *Store) Arrival() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.arrival == nil {
+		s.arrival = make(chan struct{})
+	}
+	return s.arrival
+}
+
+// maxCorrupt is how many pieces may turn out wrong after the player got bytes of them, before
+// everything has to be checked first.
+const maxCorrupt = 2
+
+// readableLocked returns how many of n bytes at off of a piece can be given to the player.
+func (s *Store) readableLocked(p int, off, n int64, unverified bool) int64 {
+	i, ok := s.byPiece[p]
+	if !ok {
+		return 0
+	}
+	sl := &s.slots[i]
+	if sl.verified {
+		return n
+	}
+	if _, bad := s.doubtful[p]; !unverified || bad || len(s.doubtful) >= maxCorrupt {
+		return 0
+	}
+	c := off / chunkSize
+	for c*chunkSize < off+n && sl.has(int(c)) {
+		c++
+	}
+	return max(0, min(n, c*chunkSize-off))
+}
+
+// Readable reports whether the player can have the byte at off of a piece. unverified allows
+// bytes of a piece that has not passed its hash check yet.
+func (s *Store) Readable(p int, off int64, unverified bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readableLocked(p, off, 1, unverified) > 0
+}
+
+// Read copies what the player can have, from off to the end of b, which must not reach beyond
+// the piece. It returns 0 if there is nothing yet.
+func (s *Store) Read(p int, b []byte, off int64, unverified bool) (int, error) {
+	s.mu.Lock()
+	n := s.readableLocked(p, off, int64(len(b)), unverified)
+	if n == 0 {
+		s.mu.Unlock()
+		return 0, nil
+	}
+	i := s.byPiece[p]
+	if sl := &s.slots[i]; !sl.verified {
+		sl.served = true
+	}
+	back, unpin := s.back, s.pinLocked(i)
+	s.mu.Unlock()
+	err := back.readAt(b[:n], i, off)
+	unpin(nil)
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// TakeCorrupt returns how many pieces have failed their check, since the last call, after the
+// player had got bytes of them.
+func (s *Store) TakeCorrupt() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.corrupt
+	s.corrupt = 0
+	return n
+}
+
+// Arrived returns how many of n bytes at off of a piece are here, checked or not.
+func (s *Store) Arrived(p int, off, n int64) (sum int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.byPiece[p]
+	if !ok {
+		return 0
+	}
+	sl := &s.slots[i]
+	for c := off / chunkSize; c*chunkSize < off+n; c++ {
+		if sl.verified || sl.has(int(c)) {
+			sum += min(off+n, (c+1)*chunkSize) - max(off, c*chunkSize)
+		}
+	}
+	return sum
+}
+
 func chunksIn(n int64) int { return int((n + chunkSize - 1) / chunkSize) }
 
 func (sl *slot) has(c int) bool { return sl.present[c/64]&(1<<(c%64)) != 0 }
@@ -426,6 +534,7 @@ func (p piece) WriteAt(b []byte, off int64) (int, error) {
 	stored := unpin(func(sl *slot) {
 		if err == nil {
 			sl.mark(off, int64(len(b)), p.len)
+			s.arrivedLocked()
 		}
 	})
 	if !stored || err != nil {
@@ -483,6 +592,8 @@ func (p piece) MarkComplete() error {
 		return ErrEvicted
 	}
 	s.slots[i].verified = true
+	delete(s.doubtful, p.index)
+	s.arrivedLocked()
 	s.signal()
 	return nil
 }
@@ -494,7 +605,12 @@ func (p piece) MarkNotComplete() error {
 	defer s.mu.Unlock()
 	if i, ok := s.byPiece[p.index]; ok {
 		sl := &s.slots[i]
-		sl.verified, sl.nPresent = false, 0
+		if sl.served && !sl.verified {
+			s.doubtful[p.index] = struct{}{}
+			s.corrupt++
+			s.signal()
+		}
+		sl.verified, sl.served, sl.nPresent = false, false, 0
 		clear(sl.present)
 	}
 	return nil

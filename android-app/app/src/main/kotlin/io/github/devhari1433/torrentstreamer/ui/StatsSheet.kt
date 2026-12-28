@@ -40,7 +40,7 @@ import kotlin.math.ceil
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StatsSheet(telemetry: Telemetry?, onDismiss: () -> Unit) = ModalBottomSheet(
+fun StatsSheet(telemetry: Telemetry?, lastSeekMs: Long?, onDismiss: () -> Unit) = ModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
 ) {
@@ -57,16 +57,22 @@ fun StatsSheet(telemetry: Telemetry?, onDismiss: () -> Unit) = ModalBottomSheet(
             )
             ModeBadge(t.mode)
         }
-        StatsBody(t)
+        StatsBody(t, lastSeekMs)
     }
 }
 
 @Composable
-private fun StatsBody(t: Telemetry) {
+private fun StatsBody(t: Telemetry, lastSeekMs: Long?) {
     val unknown = stringResource(R.string.stats_unknown)
     Stat(R.string.stats_download, formatRate(t.downMBps))
     Stat(R.string.stats_needed, t.requiredMBps?.let(::formatRate) ?: unknown)
     Stat(R.string.stats_upload, formatRate(t.upMBps))
+    Stat(
+        R.string.stats_seek,
+        if (lastSeekMs == null) stringResource(R.string.stats_no_seek)
+        else stringResource(R.string.stats_seconds, lastSeekMs / 1000f),
+    )
+    Stat(R.string.stats_fast, t.peersFast.toString())
     Stat(R.string.stats_peers, t.peersConnected.toString())
     Stat(R.string.stats_seeders, t.seedersConnected.toString())
     Stat(R.string.stats_known, t.peersKnown.toString())

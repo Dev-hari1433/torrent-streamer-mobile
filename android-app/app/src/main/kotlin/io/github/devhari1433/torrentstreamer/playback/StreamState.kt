@@ -13,6 +13,8 @@ data class StreamState(
     val notice: Notice? = null,
     /** Offered on the home screen after a pause of ten minutes. Kept in memory only. */
     val resume: ResumePoint? = null,
+    /** How long the last jump took until the film went on. */
+    val lastSeekMs: Long? = null,
 )
 
 sealed interface Stage {

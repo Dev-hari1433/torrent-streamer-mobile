@@ -2,6 +2,8 @@ package io.github.devhari1433.torrentstreamer
 
 import android.content.ComponentCallbacks2
 import io.github.devhari1433.torrentstreamer.data.Settings
+import io.github.devhari1433.torrentstreamer.data.Transport
+import io.github.devhari1433.torrentstreamer.data.transportOf
 import io.github.devhari1433.torrentstreamer.engine.CacheMode
 import io.github.devhari1433.torrentstreamer.engine.EngineEvent
 import io.github.devhari1433.torrentstreamer.engine.EngineException
@@ -509,5 +511,49 @@ class StreamControllerTest {
         engine.telemetry.value = Telemetry(fileBytes = 100_000_000, playheadByte = 40_000_000, bufferedAheadMB = 60.0)
         runCurrent()
         assertNull(c.state.value.notice)
+    }
+
+    // Fast seek
+
+    @Test
+    fun `the fast seek setting reaches the engine at once`() = test {
+        settings.value = Settings(fastSeek = false)
+        runCurrent()
+        assertEquals(listOf(true, false), engine.fastSeeks)
+    }
+
+    @Test
+    fun `wrong data makes the player read again, but only once it plays`() = test {
+        openFilm()
+        engine.events.trySend(EngineEvent.Notice("BAD_DATA"))
+        runCurrent()
+        assertEquals(0, player.reloads)
+        engine.state.value = EngineState.STREAMING
+        engine.events.trySend(EngineEvent.Notice("BAD_DATA"))
+        runCurrent()
+        assertEquals(1, player.reloads)
+        assertTrue(player.playWhenReady)
+        assertNull(c.state.value.notice)
+    }
+
+    @Test
+    fun `the time of the last jump belongs to the film`() = test {
+        openFilm()
+        c.onSeekFinished(300)
+        assertNull(c.state.value.lastSeekMs)
+        engine.state.value = EngineState.STREAMING
+        runCurrent()
+        c.onSeekFinished(1_800)
+        assertEquals(1_800L, c.state.value.lastSeekMs)
+        c.stop()
+        assertNull(c.state.value.lastSeekMs)
+    }
+
+    @Test
+    fun `uTP that was switched off in version 1_0 stays out of the way`() {
+        assertEquals(Transport.TCP, transportOf(null, false))
+        assertEquals(Transport.AUTO, transportOf(null, null))
+        assertEquals(Transport.UTP, transportOf("UTP", false))
+        assertEquals(Transport.AUTO, transportOf("?", true))
     }
 }

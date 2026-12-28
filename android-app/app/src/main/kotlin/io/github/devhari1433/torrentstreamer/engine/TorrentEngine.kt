@@ -29,6 +29,7 @@ interface TorrentEngine {
     suspend fun setNetwork(state: NetworkState)
     suspend fun setMemoryPressure(level: Int)
     suspend fun setUploadLimit(bytesPerSec: Long)
+    suspend fun setFastSeek(on: Boolean)
 
     /** Ends the session and releases everything. It cannot be cancelled. */
     suspend fun stop()

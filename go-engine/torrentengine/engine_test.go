@@ -142,6 +142,9 @@ func TestStreamThroughFacade(t *testing.T) {
 	if err := e.SetUploadLimit(1 << 20); err != nil {
 		t.Error(err)
 	}
+	if err := e.SetFastSeek(false); err != nil {
+		t.Error(err)
+	}
 	if err := e.SetMemoryPressure(1); err != nil {
 		t.Error(err)
 	}

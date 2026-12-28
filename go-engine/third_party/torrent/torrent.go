@@ -212,6 +212,12 @@ type Torrent struct {
 
 	// Last active PeerConn request for each chunk.
 	requestState map[RequestIndex]requestState
+	// Requests for the same chunks to more connections.
+	requestCopies map[RequestIndex][]requestCopy
+	focus         focus
+	holdRequests  bool
+	// The connections that may have data from us, or nil for all.
+	uploadSlots map[*PeerConn]struct{}
 	// Chunks we've written to since the corresponding piece was last checked.
 	dirtyChunks typedRoaring.Bitmap[RequestIndex]
 
@@ -3685,8 +3691,8 @@ func (t *Torrent) isComplete() bool {
 
 func (t *Torrent) cancelRequest(r RequestIndex) *PeerConn {
 	p := t.requestingPeer(r)
-	if p != nil {
-		p.cancel(r)
+	for c := p; c != nil; c = t.requestingPeer(r) {
+		c.cancel(r)
 	}
 	// TODO: This is a check that an old invariant holds. It can be removed after some testing.
 	//delete(t.pendingRequests, r)
@@ -3766,6 +3772,10 @@ type requestState struct {
 	when time.Time
 	// When the block should have arrived.
 	due time.Time
+}
+
+func newRequestState(c *PeerConn, when, due time.Time) requestState {
+	return requestState{peer: weak.Make(c), when: when, due: due}
 }
 
 // Returns an error if a received chunk is out of bounds in some way.

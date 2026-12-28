@@ -241,7 +241,7 @@ private fun Transport(
             player.seekBack()
             onTouch()
         }
-        val loading = ui.buffering && !ended && ui.playWhenReady
+        val loading = ui.buffering && !ended && ui.playWhenReady && !(ui.seeking && waiting == Waiting.NONE)
         // The ring takes the place of the button, and pauses like the button.
         Crossfade(loading, Modifier.size(96.dp), label = "play") { ring ->
             Box(Modifier.fillMaxSize(), Alignment.Center) {
@@ -304,6 +304,24 @@ fun Rebuffering(state: StreamState, telemetry: Telemetry?, onAllow: () -> Unit, 
             WaitingText(state.waiting, onAllow)
         }
     }
+}
+
+/** Says how far a jump is, for example "Seeking… 18.4 MB/s · 68%". It takes no touches. */
+@Composable
+fun SeekingPill(t: Telemetry?, modifier: Modifier) {
+    val rate = formatRate(t?.downMBps ?: 0.0)
+    val percent = t?.seekPct ?: 0
+    val label = stringResource(R.string.seeking_label)
+    Text(
+        if (percent in 1..99) stringResource(R.string.seeking_percent, rate, percent) else stringResource(R.string.seeking, rate),
+        modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("seeking").semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = label
+            },
+        color = Color.White,
+        style = MaterialTheme.typography.labelLarge.tabular(),
+    )
 }
 
 @Composable

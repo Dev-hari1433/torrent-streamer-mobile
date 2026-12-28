@@ -23,6 +23,8 @@ import kotlinx.coroutines.delay
 data class PlayerUi(
     val playWhenReady: Boolean = false,
     val buffering: Boolean = false,
+    /** The user has jumped, and the film has not gone on since. */
+    val seeking: Boolean = false,
     val durationMs: Long = 0,
     val speed: Float = 1f,
     /** Width divided by height, or zero before the first picture. */
@@ -30,7 +32,8 @@ data class PlayerUi(
     val tracks: Tracks = Tracks.EMPTY,
 )
 
-private fun Player.snapshot() = PlayerUi(
+private fun Player.snapshot(seeking: Boolean) = PlayerUi(
+    seeking = seeking && playbackState == Player.STATE_BUFFERING,
     playWhenReady = playWhenReady,
     buffering = playbackState == Player.STATE_BUFFERING,
     durationMs = duration.coerceAtLeast(0),
@@ -41,15 +44,22 @@ private fun Player.snapshot() = PlayerUi(
 
 @Composable
 fun rememberPlayerUi(player: Player): PlayerUi {
-    var ui by remember(player) { mutableStateOf(player.snapshot()) }
+    var ui by remember(player) { mutableStateOf(player.snapshot(false)) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            private var jumped = false
+
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) jumped = true
+            }
+
             override fun onEvents(player: Player, events: Player.Events) {
-                ui = player.snapshot()
+                ui = player.snapshot(jumped)
+                if (player.playbackState != Player.STATE_BUFFERING) jumped = false
             }
         }
         player.addListener(listener)
-        ui = player.snapshot()
+        ui = player.snapshot(false)
         onDispose { player.removeListener(listener) }
     }
     return ui

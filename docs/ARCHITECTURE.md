@@ -129,12 +129,14 @@ target = 64 MiB                             S <  1 GiB
          96 -> 250 MiB, linear               4 GiB <= S < 20 GiB
          250 -> 350 MiB, linear             20 GiB <= S <= 80 GiB
          350 MiB                             S > 80 GiB
+         512 MiB                             S >= 25 GB, on a phone with 8 GB of memory
+                                             (7 GB reported) and 3 GiB of it free
 ring   = max(target, 5 * P)     # five slots is the working minimum
 ```
 
-If `5 * P` exceeds 350 MiB the engine returns `E_PIECE_TOO_LARGE`, so 64 MiB pieces are the largest supported. The 1.5 GiB threshold keeps the ring under a quarter of free memory. A file smaller than the ring gets `ceil(S / P) + 1` slots and is never evicted during playback, still without touching disk.
+There is no limit on the size of a file. Torrents of 100 GB and more can have pieces of 64 or 128 MiB, and `5 * P` can then exceed 350 MiB. Such a ring stays in RAM if four of them would fit into the free memory, and goes to DISK otherwise. Only pieces above 819 MiB give `E_PIECE_TOO_LARGE`. The 1.5 GiB threshold keeps the ring under a quarter of free memory. A file smaller than the ring gets `ceil(S / P) + 1` slots and is never evicted during playback, still without touching disk.
 
-**Ring bytes in DISK mode**: 200 MiB for `S < 20 GiB`, otherwise 250 MiB. This is a hard cap, so 64 MiB pieces (three slots) are refused on low-RAM devices.
+**Ring bytes in DISK mode**: 200 MiB for `S < 20 GiB`, otherwise 250 MiB, or `5 * P` if that is more. The file is reserved before the start, so too little space gives `E_NO_SPACE` at once.
 
 **Division of slots**, for `N = floor(ring / P)`:
 
@@ -142,6 +144,7 @@ If `5 * P` exceeds 350 MiB the engine returns `E_PIECE_TOO_LARGE`, so 64 MiB pie
 |---|---|---|
 | Trailing `T` | `max(1, round(0.125 * N))` | Short rewinds. This is 10 to 15% **of the ring**, not of the file |
 | Anchor `A` | `clamp(2% of S in pieces, 1, N / 8)`, at least 1, while starting; then 0 | Holds the tail (Cues or `moov`) until the player has started. Afterwards one slot is lent to subtitle fetches |
+| Index | 1, once the player has read the tail | Keeps the piece with the Cues or `moov` for the whole session, unless the ring has only five slots |
 | Spare `E` | 1 | Absorbs chunks still in flight when the window moves |
 | Forward `F` | `N - T - A - E` | Current piece plus read-ahead |
 
@@ -153,6 +156,8 @@ If `5 * P` exceeds 350 MiB the engine returns `E_PIECE_TOO_LARGE`, so 64 MiB pie
 | 20 GiB, 16 MiB pieces | 250 MiB | 15 | 2 | 12 |
 | 80 GiB, 16 MiB pieces | 350 MiB | 21 | 3 | 17 |
 | 80 GiB, 32 MiB pieces | 350 MiB | 10 | 1 | 8 |
+| 30 GB, 16 MiB pieces, 8 GB phone | 512 MiB | 32 | 4 | 27 |
+| 200 GiB, 128 MiB pieces, 8 GB phone | 640 MiB | 5 | 1 | 3 |
 | Low-RAM phone, 32 MiB pieces | 250 MiB disk | 7 | 1 | 5 |
 
 For an 80 GB, two-hour film the average rate is about 11 MB/s (89 Mbit/s). The 32 MiB row therefore holds roughly 24 seconds ahead. If the swarm cannot sustain the film's bitrate, no buffer of this size prevents rebuffering. The UI compares the two rates and says so.
@@ -166,7 +171,7 @@ For an 80 GB, two-hour film the average rate is about 11 MB/s (89 Mbit/s). The 3
 
 | Budget, 80 GB stream | Upper bound |
 |---|---|
-| Ring | 350 MiB |
+| Ring, below 8 GB of memory | 350 MiB |
 | Go heap, 200 peers | 160 MiB |
 | ExoPlayer sample buffer | 64 MiB |
 | Java heap and UI | 80 MiB |
@@ -201,7 +206,8 @@ These come from reading `anacrolix/torrent` v1.66.2 and testing a prototype agai
 | S6 | Torrents are added with `DisableInitialPieceCheck` | 5,000 pointless hash checks at start on an 80 GB torrent. S5 alone also prevents them, so this is a second safeguard |
 | S7 | `Capacity` reports `N - T` slots, read from an atomic | It is called under the client lock. Pieces wanted at any priority consume it, even when complete **[verified]**, while trailing slots have priority none and are not counted |
 | S8 | The number of pieces above priority none never exceeds `Capacity` | Requesting stops part-way through the priority order |
-| S9 | Each HTTP request uses its own `Reader`, with read-ahead of one byte | `Reader` is not safe for concurrent use, and a second read-ahead policy would fight the scheduler |
+| S9 | HTTP requests read the ring themselves, not through the library's `Reader` | `Reader` gives out only checked pieces, and its read-ahead would fight the scheduler |
+| S10 | Before a piece is wanted again after its slot has gone, the scheduler calls `Torrent.ForgetPiece` | The library would count the lost blocks as present, fetch only the others, fail the check, and load the whole piece again |
 
 ### 5.6 Locking and deadlock avoidance
 
@@ -265,17 +271,26 @@ tail = clamp(2% of S, 1 piece, A pieces)      # pinned until first frame
 
 If the player asks for metadata outside those ranges, its own Range request moves the window there. Prefetch is an optimisation and never a correctness requirement. For large MP4 files whose `moov` spans several pieces, that jump streams `moov` sequentially through the ring.
 
-**Keeping every line full.** Our copy of the library ([PATCHES.md](../go-engine/third_party/torrent/PATCHES.md)) keeps 0.4 seconds of requests, and at least two round trips, outstanding with each peer at its measured speed. Upstream asked again only when a peer had nothing left to send, so each connection idled for a round trip per batch. With 50 ms to a peer that alone cost most of a 300 Mbit/s line.
+**Keeping every line full.** Our copy of the library ([PATCHES.md](../go-engine/third_party/torrent/PATCHES.md)) keeps 0.25 seconds of requests, and at least two round trips, outstanding with each peer at its measured speed. It was 0.4 seconds in version 1.0. What a peer has already sent cannot be called back after a jump, so a shorter queue makes jumps faster, and the throughput test reaches the speed of the line with it. Upstream asked again only when a peer had nothing left to send, so each connection idled for a round trip per batch. With 50 ms to a peer that alone cost most of a 300 Mbit/s line.
 
-**Late blocks.** Every 150 ms, blocks of the bands up to Near that are later than they should be move to a peer that will deliver them sooner. Pieces further out are never requested twice, which keeps waste low.
+**Fast lane.** While the player's piece `c` is incomplete, the engine tells the library which byte the player needs (`Torrent.SetFocus`), at once after a jump and then every 50 ms:
 
-**Slow peers.** Twice a second the scheduler checks the blocking piece. A connection is closed (`PeerConn.Close`) if it has owed blocks of that piece for 1.5 seconds and in that time delivered nothing, or less than a quarter of what the best connection did. Its requests then go to the other peers. The engine learns who owes what from the library's request callbacks. At most two are closed per interval, and a connection that is known to work is always kept.
+- Only the fastest peers that have `c` may work on it: those that together make three quarters of the speed of all, and at least four. The speed of each is measured every 0.25 seconds. A peer that owes blocks and sends nothing for its latency plus 0.5 seconds is out until it delivers again. The other peers go on with `c + 1` and later. If the byte is in the last quarter of `c`, then `c + 1` is for the lane too.
+- Blocks are requested from the player's byte onwards. The fastest peers share the first 4 MiB in turns of 128 KiB, so these arrive at the speed of all together.
+- The first 128 KiB after a jump are requested from up to three peers at once, because nobody knows how much of the old scene is still on its way from each.
+- Once three quarters of `c` are here, or a block is 0.4 seconds old, up to three of the five fastest peers get a request for the same block, if that is expected to help. The first answer cancels the other requests.
 
-**Peer limits.** 160 connections, up to 200 while the player is stalled, on every kind of network. On memory pressure: 45, then 25. Up to 100 dials run at once, 60 new ones per second, and each has 6 seconds. Connections are made while the user still picks a file, so the swarm is warm when playback begins.
+**Old requests.** When a piece leaves the window, all requests for it are cancelled at once. Upstream lets them run, so after a jump the line was busy with the old scene. All changes of one pass take effect together (`HoldRequests`, `ReleaseRequests`), or the room made by dropping one old piece would go to the next old piece.
 
-**Transport.** TCP starts first. uTP dials wait a moment, so uTP is used where TCP does not get through. A setting turns uTP off. The kernel sizes TCP buffers itself, beyond what an app may set, and stops doing so once an app sets one, so we leave them alone. The UDP socket asks for 4 MiB.
+**Late blocks.** Every 150 ms, and every 50 ms while the player's piece is missing, blocks of the bands up to Near that are later than they should be move to a peer that will deliver them sooner. Pieces further out are never requested twice, which keeps waste low.
 
-**Seeding.** Most peers are downloaders that serve those who serve them. The limit is 4 MB/s by default and can be set from 256 KB/s to unlimited. It is the same on mobile data, where a setting can turn seeding off.
+**Slow peers.** Five times a second the scheduler checks the blocking piece. A connection that has owed blocks of that piece for 0.7 seconds (or three times its latency) and delivered nothing in that time is closed, if others did deliver. When everything stops, as during a change of network, nobody is closed for that. A connection is also closed (`PeerConn.Close`) if it has owed blocks of that piece for 1.5 seconds and in that time delivered nothing, or less than a quarter of what the best connection did. Its requests then go to the other peers. The engine learns who owes what from the library's request callbacks. At most two are closed per interval, and a connection that is known to work is always kept.
+
+**Peer limits.** 200 connections, up to 250 while the player is stalled, on every kind of network. On memory pressure: 45, then 25. Up to 100 dials run at once, 60 new ones per second, and each has 6 seconds. Connections are made while the user still picks a file, so the swarm is warm when playback begins.
+
+**Transport.** TCP starts first and uTP one second later, so uTP is used where TCP does not get through. If the uTP connections deliver less than half of what the TCP connections do, uTP waits three seconds. A setting can also choose that always (prefer TCP), or let uTP go first. The kernel sizes TCP buffers itself, beyond what an app may set, and stops doing so once an app sets one, so we leave them alone. The UDP socket asks for 4 MiB.
+
+**Seeding.** Most peers are downloaders that serve those who serve them. The limited upload therefore goes to six peers at a time: the five that send us the most, and one other that changes every 30 seconds, so that new peers get a chance to show their speed. The limit is 4 MB/s by default and can be set from 256 KB/s to unlimited. It is the same on mobile data, where a setting can turn seeding off.
 
 **No limit on unverified bytes.** `MaxUnverifiedBytes` stays 0, which means unlimited. The window already bounds what is in flight, and a second limit could only stop requests early.
 
@@ -298,13 +313,16 @@ sequenceDiagram
         R-->>H: bytes immediately
     else Y outside
         S->>S: drop priorities, evict, re-band around Y
-        R-->>H: bytes when the piece verifies
+        R-->>H: bytes when the piece verifies, or with Fast Seek as blocks arrive
     end
 ```
 
 - A newer body request for the same file **supersedes** the older one. Two readers far apart would otherwise compete for slots neither could keep.
-- Cancellation reaches a blocked read through the request context. Closing the reader releases its slot reference.
+- Cancellation reaches a blocked read through the request context.
 - Chunks arriving for the old position fall under S2 and are discarded.
+- **Fast Seek** (a setting, on by default) sends the player each block as soon as it is here, while the rest of the piece is still loading. With 16 MiB pieces that is the difference between 0.2 and 0.9 seconds, and more with larger ones. The hash check follows in the background. The start of a stream always waits for the check, so the player reads the film's structure from good data.
+- If a piece fails its check after the player got bytes of it, the library bans whoever sent the wrong data as soon as it can tell, the engine sends `BAD_DATA`, and the app makes the player read again from the same position. That piece then waits for its check, and after a second such piece the whole stream does.
+- `go-engine/testkit/climax_test.go` measures jumps to 85% of a film with 15 peers (3 fast, 10 medium, 2 that stop) and 50 ms round trips.
 - During a scrub gesture the app uses ExoPlayer's scrubbing mode and seeks to the final position only when the finger lifts.
 
 ## 8. Lifecycle state machine
@@ -317,7 +335,7 @@ stateDiagram-v2
     SELECTING_FILE --> PREBUFFERING: file chosen, ring allocated
     PREBUFFERING --> STREAMING: playhead and next piece ready
     STREAMING --> SEEKING: new range outside ring
-    SEEKING --> STREAMING: target piece ready
+    SEEKING --> STREAMING: first byte of the target
     PREBUFFERING --> SELECTING_FILE: another file
     STREAMING --> SELECTING_FILE: another file
     SEEKING --> SELECTING_FILE: another file
@@ -330,7 +348,7 @@ stateDiagram-v2
     CLEANED_UP --> IDLE
 ```
 
-`PREBUFFERING` ends when the playhead piece **and the next one** are verified, or the playhead piece alone when pieces are 32 MiB or larger. The app keeps `playWhenReady` off behind the buffering overlay until then, so playback does not show one frame and stall. `SEEKING` ends when the target piece is verified. Jumps to the tail or to a resume point during the start stay in `PREBUFFERING`, and another seek stays in `SEEKING`. While the player reads the tail during the start, the first pieces stay in the ring.
+`PREBUFFERING` ends when the playhead piece **and the next one** are verified, or the playhead piece alone when pieces are 32 MiB or larger. The app keeps `playWhenReady` off behind the buffering overlay until then, so playback does not show one frame and stall. `SEEKING` ends when the first byte of the new position goes to the player, or when the target piece is verified. Jumps to the tail or to a resume point during the start stay in `PREBUFFERING`, and another seek stays in `SEEKING`. While the player reads the tail during the start, the first pieces stay in the ring.
 
 Pausing is a player state, not an engine state. A swarm stall keeps the state `STREAMING` with `stalled: true` in telemetry. `STOPPING` accepts no input except a repeated stop, which has no effect.
 

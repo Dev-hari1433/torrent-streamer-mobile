@@ -43,6 +43,7 @@ import io.github.devhari1433.torrentstreamer.R
 import io.github.devhari1433.torrentstreamer.data.DEFAULT_TRACKERS
 import io.github.devhari1433.torrentstreamer.data.MAX_TRACKERS
 import io.github.devhari1433.torrentstreamer.data.Settings
+import io.github.devhari1433.torrentstreamer.data.Transport
 import io.github.devhari1433.torrentstreamer.data.UNLIMITED
 import io.github.devhari1433.torrentstreamer.data.UPLOAD_PRESETS
 import io.github.devhari1433.torrentstreamer.data.parseTrackers
@@ -57,6 +58,9 @@ fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         ScreenBar(stringResource(R.string.settings), null, onBack)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            Toggle(settings.fastSeek, R.string.fast_seek_title, R.string.fast_seek_text, "fast-seek") {
+                scope.launch { model.store.setFastSeek(it) }
+            }
             Toggle(settings.mobileData, R.string.mobile_setting, R.string.mobile_setting_text, "mobile") {
                 scope.launch { model.store.setMobileData(it) }
             }
@@ -64,7 +68,7 @@ fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
             Toggle(settings.uploadOnMobileData, R.string.upload_mobile, R.string.upload_mobile_text, "upload-mobile") {
                 scope.launch { model.store.setUploadOnMobileData(it) }
             }
-            Toggle(settings.utp, R.string.utp_title, R.string.utp_text, "utp") { scope.launch { model.store.setUtp(it) } }
+            TransportChoice(settings.transport) { scope.launch { model.store.setTransport(it) } }
             Trackers(
                 settings,
                 onSave = { scope.launch { model.store.setTrackers(it) } },
@@ -124,6 +128,34 @@ private fun Upload(current: Long, onChange: (Long) -> Unit) {
                         kb < 1024 -> stringResource(R.string.upload_kb, kb)
                         else -> stringResource(R.string.upload_mb, kb / 1024)
                     },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransportChoice(current: Transport, onChange: (Transport) -> Unit) {
+    SectionTitle(stringResource(R.string.transport_title))
+    Hint(stringResource(R.string.transport_text))
+    Column(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 12.dp)) {
+        for (choice in Transport.entries) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .selectable(choice == current, role = Role.RadioButton) { onChange(choice) }
+                    .padding(horizontal = 12.dp),
+                Arrangement.spacedBy(12.dp),
+                Alignment.CenterVertically,
+            ) {
+                RadioButton(choice == current, onClick = null)
+                Text(
+                    stringResource(
+                        when (choice) {
+                            Transport.AUTO -> R.string.transport_auto
+                            Transport.TCP -> R.string.transport_tcp
+                            Transport.UTP -> R.string.transport_utp
+                        },
+                    ),
                 )
             }
         }

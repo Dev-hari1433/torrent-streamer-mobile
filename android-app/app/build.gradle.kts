@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.devhari1433.torrentstreamer"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.1.0"
     }
 
     // One small APK for phones, and one that also has the libraries for PCs and emulators.

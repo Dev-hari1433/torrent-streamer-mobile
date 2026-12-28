@@ -75,7 +75,7 @@ class StreamingTest {
         tap(By.res("settings"))
         find(By.text("Upload limit"))
         shot("settings")
-        repeat(3) { scrollDown() }
+        scrollTo(By.res("open-licences"))
         shot("settings-end")
         tap(By.res("open-licences"))
         find(By.textContains("GNU General Public License"))
@@ -141,14 +141,16 @@ class StreamingTest {
         onControls { device.findObject(By.res("swarm"))?.click() }
         find(By.text("Video needs"))
         find(By.text("RAM"))
+        find(By.text("Active fast peers"))
+        assertTrue("the jumps were not timed", !device.hasObject(By.text("None yet")))
         shot("stats")
         // For the log, to judge the numbers over time.
         repeat(5) {
             Log.i("StreamingTest", device.findObjects(By.clazz("android.widget.TextView")).joinToString(transform = ::textOf))
             Thread.sleep(2_000)
         }
+        scrollTo(By.text("Pieces"))
         repeat(2) { scrollDown() }
-        find(By.text("Pieces"))
         shot("stats-map")
         device.pressBack()
 
@@ -401,6 +403,12 @@ class StreamingTest {
         device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 4, 20)
     }
 
+    /** How far down it is depends on the screen, so this scrolls until it shows. */
+    private fun scrollTo(selector: BySelector) {
+        repeat(6) { if (!device.hasObject(selector)) scrollDown() }
+        find(selector)
+    }
+
     private fun chooseFile(name: String) {
         press("Episodes")
         tap(By.text(name))
@@ -446,7 +454,8 @@ class StreamingTest {
         repeat(10) {
             if (!device.hasObject(By.res("seek"))) {
                 device.click(device.displayWidth / 2, device.displayHeight / 4)
-                device.wait(Until.hasObject(By.res("seek")), 2_000)
+                // A slow emulator needs a while. Another touch too early would hide them again.
+                device.wait(Until.hasObject(By.res("seek")), 5_000)
             }
             try {
                 use()?.let { return it }
