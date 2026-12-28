@@ -176,7 +176,7 @@ func TestStreamThroughFacade(t *testing.T) {
 func TestBadInput(t *testing.T) {
 	testkit.CheckLeaks(t)
 	for _, cfg := range []string{"", "[]", "{}", `{"contractVersion":2,"cacheDir":"/x"}`, `{"contractVersion":1}`,
-		`{"contractVersion":1,"cacheDir":"/x","listenPort":70000}`, `{"contractVersion":1,"cacheDir":"/x","uploadLimitBytesPerSec":0}`,
+		`{"contractVersion":1,"cacheDir":"/x","listenPort":70000}`, `{"contractVersion":1,"cacheDir":"/x","uploadLimitBytesPerSec":1000}`,
 		`{"contractVersion":1,"cacheDir":"/x","maxPeersMetered":0}`, `{"contractVersion":1,"cacheDir":"/x","telemetryIntervalMs":1}`,
 		`{"contractVersion":1,"cacheDir":"/x","logLevel":"loud"}`} {
 		_, err := NewEngine(cfg, &listener{})
@@ -194,7 +194,7 @@ func TestBadInput(t *testing.T) {
 	_, err = e.OpenTorrentFile(nil)
 	wantCode(t, err, "E_BAD_INPUT")
 	wantCode(t, e.SetNetwork("x"), "E_BAD_INPUT")
-	wantCode(t, e.SetUploadLimit(0), "E_BAD_INPUT")
+	wantCode(t, e.SetUploadLimit(1000), "E_BAD_INPUT")
 	wantCode(t, e.SetMemoryPressure(4), "E_BAD_INPUT")
 	_, err = e.SelectFile("s", 0, "x")
 	wantCode(t, err, "E_BAD_INPUT")

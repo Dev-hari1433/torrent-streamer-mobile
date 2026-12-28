@@ -29,7 +29,9 @@ func newUtpSocket(
 	fc firewallCallback,
 	slogger *slog.Logger,
 ) (_ utpSocket, err error) {
-	var opts []utp.Option
+	// Upstream leaves the default receive buffer of 1 MiB, which caps a connection at 1 MiB per
+	// round trip.
+	opts := []utp.Option{utp.WithBufferSizes(1<<20, 4<<20)}
 	if slogger != nil {
 		opts = append(opts, utp.WithLogger(slogger))
 	}

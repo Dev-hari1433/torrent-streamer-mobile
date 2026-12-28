@@ -56,7 +56,7 @@ func TestArrangeKeepsHeadWhileTailIsRead(t *testing.T) {
 	if center != 0 || !l.forward.Contains(0) || l.blocking != 99 {
 		t.Errorf("starting: center %d, %+v", center, l)
 	}
-	if p := priorities(l, func(int) bool { return false }); p[99] != types.PiecePriorityNow {
+	if p := priorities(l, 1<<20, func(int) bool { return false }); p[99] != types.PiecePriorityNow {
 		t.Errorf("blocking piece has priority %v", p[99])
 	}
 	if l, center = arrange(plan, file, 99, false, -1, 2, 0); center != 99 || l.forward != (ringstore.Range{Begin: 99, End: 100}) {
@@ -66,16 +66,32 @@ func TestArrangeKeepsHeadWhileTailIsRead(t *testing.T) {
 
 func TestPrioritiesFollowTheFirstMissingPiece(t *testing.T) {
 	l := layout{forward: ringstore.Range{Begin: 10, End: 30}, blocking: 10}
-	got := priorities(l, func(p int) bool { return p < 13 })
+	got := priorities(l, 16<<20, func(p int) bool { return p < 13 })
 	want := map[int]types.PiecePriority{
 		10: types.PiecePriorityNormal, 12: types.PiecePriorityNormal,
 		13: types.PiecePriorityNow, 14: types.PiecePriorityNext,
-		15: types.PiecePriorityReadahead, 16: types.PiecePriorityReadahead,
-		17: types.PiecePriorityHigh, 21: types.PiecePriorityHigh, 22: types.PiecePriorityNormal,
+		15: types.PiecePriorityReadahead, 16: types.PiecePriorityHigh,
+		20: types.PiecePriorityHigh, 21: types.PiecePriorityNormal,
 	}
 	for p, w := range want {
 		if got[p] != w {
 			t.Errorf("piece %d: %v, want %v", p, got[p], w)
+		}
+	}
+}
+
+// Late blocks of the next 16 MiB are requested again, but never of more than a quarter of the window.
+func TestSmallPiecesGetAWiderUrgentBand(t *testing.T) {
+	none := func(int) bool { return false }
+	for _, c := range []struct{ window, urgent int }{{132, 17}, {32, 9}} {
+		got := 0
+		for _, p := range priorities(layout{forward: ringstore.Range{End: c.window}}, 1<<20, none) {
+			if p >= types.PiecePriorityReadahead {
+				got++
+			}
+		}
+		if got != c.urgent {
+			t.Errorf("window of %d: %d urgent pieces, want %d", c.window, got, c.urgent)
 		}
 	}
 }

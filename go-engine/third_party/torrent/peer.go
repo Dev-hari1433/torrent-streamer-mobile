@@ -394,16 +394,6 @@ func (cn *PeerConn) newPeerPieces() *roaring.Bitmap {
 
 type peerLocalPublicAddr = IpPort
 
-func (p *PeerConn) decPeakRequests() {
-	// // This can occur when peak requests are altered by the update request timer to be lower than
-	// // the actual number of outstanding requests. Let's let it go negative and see what happens. I
-	// // wonder what happens if maxRequests is not signed.
-	// if p.peakRequests < 1 {
-	// 	panic(p.peakRequests)
-	// }
-	p.peakRequests--
-}
-
 func (p *PeerConn) recordBlockForSmartBan(req RequestIndex, blockData []byte) {
 	if p.bannableAddr.Ok {
 		p.t.smartBanCache.RecordBlock(p.bannableAddr.Value, req, blockData)

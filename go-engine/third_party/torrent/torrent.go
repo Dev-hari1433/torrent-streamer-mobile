@@ -2830,7 +2830,9 @@ func (t *Torrent) newConnsAllowed() bool {
 	if t.needData() {
 		return true
 	}
-	return t.seeding() && t.haveAnyPieces()
+	// Upstream also requires a complete piece. A stream should have its peers by the time the
+	// user has picked a file.
+	return t.seeding()
 }
 
 func (t *Torrent) wantAnyConns() bool {
@@ -3762,6 +3764,8 @@ func (t *Torrent) iterUndirtiedRequestIndexesInPiece(
 type requestState struct {
 	peer weak.Pointer[PeerConn]
 	when time.Time
+	// When the block should have arrived.
+	due time.Time
 }
 
 // Returns an error if a received chunk is out of bounds in some way.

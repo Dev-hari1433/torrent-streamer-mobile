@@ -39,18 +39,27 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go-engine/go.sum
       - name: Format
-        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+        run: test -z "$(gofmt -l internal testkit torrentengine | tee /dev/stderr)"
+      - name: The torrent library is upstream plus our patch
+        run: ../scripts/torrent-library.sh check
       - name: Vet
         run: go vet -tags=nosqlite,noboltdb,nowebtorrent ./...
       - name: Module files are tidy
         run: go mod tidy -diff
       - name: Tests with the race detector
         run: go test -race -v -timeout 20m -tags=nosqlite,noboltdb,nowebtorrent ./... 2>&1 | tee ../engine-tests.log | grep -E '^(---|ok|FAIL|panic|WARNING|    [a-z_]+\.go)'
+      - name: Throughput on a simulated 300 Mbit/s line
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run TestThroughput -tags=nosqlite,noboltdb,nowebtorrent ./internal/session 2>&1 | tee ../throughput.log
+          { echo '### Throughput (${{ matrix.arch }})'; grep -oP '(--- (PASS|FAIL): \K.*|throughput_test.go:\d+: \K.*)' ../throughput.log | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: engine-test-log-${{ matrix.arch }}
-          path: engine-tests.log
+          path: |
+            engine-tests.log
+            throughput.log
 
   android:
     name: AAR and APKs

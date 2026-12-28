@@ -27,11 +27,11 @@ import (
 
 const (
 	contractVersion = 1
-	engineVersion   = "0.1.0"
+	engineVersion   = "1.0.0"
 
 	minUploadLimit = 16 << 10
 	// The library reserves a whole block at once, and peers may ask for up to 128 KiB.
-	uploadBurst = 256 << 10
+	uploadBurst = 1 << 20
 )
 
 // EventListener receives every asynchronous event as one JSON object. Calls are
@@ -69,6 +69,7 @@ type config struct {
 	EnableDht              bool     `json:"enableDht"`
 	EnablePex              bool     `json:"enablePex"`
 	EnableLsd              bool     `json:"enableLsd"`
+	EnableUtp              bool     `json:"enableUtp"`
 	UploadLimitBytesPerSec int64    `json:"uploadLimitBytesPerSec"`
 	MaxPeersUnmetered      int      `json:"maxPeersUnmetered"`
 	MaxPeersMetered        int      `json:"maxPeersMetered"`
@@ -104,6 +105,9 @@ func BuildInfo() string {
 		for _, d := range bi.Deps {
 			if d.Path == "github.com/anacrolix/torrent" {
 				lib = d.Version
+				if d.Replace != nil {
+					lib += " patched"
+				}
 			}
 		}
 	}
@@ -128,7 +132,7 @@ func CleanStaleCache(cacheDir string) (err error) {
 
 func parseConfig(raw string) (config, error) {
 	c := config{
-		UploadLimitBytesPerSec: 256 << 10, MaxPeersUnmetered: 100, MaxPeersMetered: 45,
+		EnableUtp: true, UploadLimitBytesPerSec: 4 << 20, MaxPeersUnmetered: 160, MaxPeersMetered: 60,
 		TelemetryIntervalMs: 1000, LogLevel: "warn",
 	}
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
@@ -141,7 +145,7 @@ func parseConfig(raw string) (config, error) {
 		return c, fail(session.BadInput, "cacheDir is empty")
 	case c.ListenPort < 0 || c.ListenPort > 65535:
 		return c, fail(session.BadInput, "listenPort %d", c.ListenPort)
-	case c.UploadLimitBytesPerSec < minUploadLimit:
+	case c.UploadLimitBytesPerSec != 0 && c.UploadLimitBytesPerSec < minUploadLimit:
 		return c, fail(session.BadInput, "uploadLimitBytesPerSec below %d", minUploadLimit)
 	case c.MaxPeersUnmetered < 1 || c.MaxPeersMetered < 1 || c.MaxPeersUnmetered > 500 || c.MaxPeersMetered > 500:
 		return c, fail(session.BadInput, "peer limits must be 1 to 500")
@@ -182,7 +186,7 @@ func NewEngine(configJSON string, listener EventListener) (e *Engine, err error)
 	}
 	return &Engine{
 		cfg: c, logger: logger, events: newDispatcher(listener),
-		upload: rate.NewLimiter(rate.Limit(c.UploadLimitBytesPerSec), uploadBurst),
+		upload: rate.NewLimiter(uploadLimit(c.UploadLimitBytesPerSec), uploadBurst),
 	}, nil
 }
 
@@ -221,7 +225,7 @@ func (e *Engine) open(start func(session.Config, session.Network) (*session.Sess
 	id := "s-" + hex.EncodeToString(b[:])
 	s, err := start(session.Config{
 		CacheDir: e.cfg.CacheDir, ListenPort: e.cfg.ListenPort, Trackers: e.cfg.BundledTrackers,
-		DHT: e.cfg.EnableDht, PEX: e.cfg.EnablePex, LSD: e.cfg.EnableLsd, Upload: e.upload,
+		DHT: e.cfg.EnableDht, PEX: e.cfg.EnablePex, LSD: e.cfg.EnableLsd, UTP: e.cfg.EnableUtp, Upload: e.upload,
 		MaxPeersUnmetered: e.cfg.MaxPeersUnmetered, MaxPeersMetered: e.cfg.MaxPeersMetered,
 		TelemetryInterval: time.Duration(e.cfg.TelemetryIntervalMs) * time.Millisecond,
 		Logger:            e.logger, Tune: tune, Emit: e.events.session(id),
@@ -323,13 +327,20 @@ func (e *Engine) SetNetwork(networkJSON string) (err error) {
 	})
 }
 
-// SetUploadLimit changes the upload cap at once, also for the current stream.
+func uploadLimit(bytesPerSec int64) rate.Limit {
+	if bytesPerSec == 0 {
+		return rate.Inf
+	}
+	return rate.Limit(bytesPerSec)
+}
+
+// SetUploadLimit changes the upload cap at once, also for the current stream. 0 removes it.
 func (e *Engine) SetUploadLimit(bytesPerSec int64) (err error) {
 	defer guard(&err)
-	if bytesPerSec < minUploadLimit {
+	if bytesPerSec != 0 && bytesPerSec < minUploadLimit {
 		return fail(session.BadInput, "upload limit below %d", minUploadLimit)
 	}
-	return e.device(func(*session.Session) { e.upload.SetLimit(rate.Limit(bytesPerSec)) })
+	return e.device(func(*session.Session) { e.upload.SetLimit(uploadLimit(bytesPerSec)) })
 }
 
 // SetMemoryPressure applies level 0 (normal) to 3 (critical).

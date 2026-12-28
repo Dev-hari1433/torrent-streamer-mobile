@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -84,7 +86,7 @@ type harness struct {
 
 func testConfig(t testing.TB, rec *recorder) Config {
 	return Config{
-		CacheDir: t.TempDir(), Upload: rate.NewLimiter(rate.Inf, 1<<20), PEX: true,
+		CacheDir: t.TempDir(), Upload: rate.NewLimiter(rate.Inf, 1<<20), PEX: true, UTP: true,
 		MaxPeersUnmetered: 100, MaxPeersMetered: 45, TelemetryInterval: 200 * time.Millisecond,
 		Logger: slog.New(slog.DiscardHandler), Emit: rec.emit,
 		Tune: func(c *torrent.ClientConfig) {
@@ -96,8 +98,15 @@ func testConfig(t testing.TB, rec *recorder) Config {
 
 func openTest(t testing.TB, c *testkit.Content, peers []torrent.PeerInfo) *harness {
 	t.Helper()
+	return openWith(t, c, peers, func(*Config) {})
+}
+
+func openWith(t testing.TB, c *testkit.Content, peers []torrent.PeerInfo, change func(*Config)) *harness {
+	t.Helper()
 	h := &harness{t: t, c: c, rec: &recorder{added: make(chan struct{}, 1)}}
-	s, err := OpenTorrent(testConfig(t, h.rec), online, c.TorrentBytes(t))
+	cfg := testConfig(t, h.rec)
+	change(&cfg)
+	s, err := OpenTorrent(cfg, online, c.TorrentBytes(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,13 +401,8 @@ func TestDownloadsInOrder(t *testing.T) {
 		}
 	}
 	t.Log(order)
-	// The first three bands hold pieces 0 to 3.
-	first := slices.Sorted(slices.Values(order[:4]))
-	if !slices.Equal(first, []int{0, 1, 2, 3}) {
-		t.Errorf("the near bands did not finish first: %v", order)
-	}
-	// Requests already queued at a peer cannot be reordered. A queue holds about a
-	// second of data, which is 12 pieces here.
+	// Requests already queued at a peer cannot be reordered, and these seeders answer them in
+	// any order. A queue holds 0.4 seconds of data, which is 5 pieces here.
 	for i, p := range order {
 		if i-p > 12 {
 			t.Errorf("piece %d completed at position %d", p, i)
@@ -686,12 +690,81 @@ func TestStopFromEveryState(t *testing.T) {
 	h = openTest(t, c, seeds)
 	h.selectFile(0, plenty)
 	h.read(0, 9*mib)
+	h.await(Streaming)
 	stop("STREAMING", h)
 	h = openTest(t, c, seeds)
 	h.selectFile(0, plenty)
 	h.read(0, 9*mib)
+	h.await(Streaming)
 	h.SetNetwork(Network{})
 	blocked(h, 400*mib)
 	h.await(Seeking)
 	stop("SEEKING", h)
+}
+
+// A peer that offers both gets TCP, and uTP still reaches a peer that has nothing else.
+func TestTCPBeforeUTP(t *testing.T) {
+	c := film(t, 1*mib, 500*mib)
+	both := testkit.Faults{Tune: func(c *torrent.ClientConfig) { c.DisableUTP = false }}
+	only := testkit.Faults{Tune: func(c *torrent.ClientConfig) { c.DisableUTP, c.DisableTCP = false, true }}
+	for _, utp := range []bool{true, false} {
+		t.Run(fmt.Sprint(utp), func(t *testing.T) {
+			testkit.CheckLeaks(t)
+			h := openWith(t, c, testkit.Seed(t, c, both, only), func(c *Config) {
+				c.UTP = utp
+				tune := c.Tune
+				c.Tune = func(cc *torrent.ClientConfig) { tune(cc); cc.DisableUTP = !utp }
+			})
+			want := map[string]string{"127.0.0.2": "tcp4"}
+			if utp {
+				want["127.0.0.3"] = "udp4"
+			}
+			got := map[string]string{}
+			h.eventually(10*time.Second, func() bool {
+				for _, p := range h.Session.t.PeerConns() {
+					host, _, _ := net.SplitHostPort(p.RemoteAddr.String())
+					got[host] = p.Network
+				}
+				return len(got) == len(want)
+			}, fmt.Sprint("missing connections: ", want))
+			if !maps.Equal(got, want) {
+				t.Errorf("%v, want %v", got, want)
+			}
+			if h.selectFile(0, plenty); !utp {
+				return
+			}
+			h.read(0, 9*mib)
+			h.eventually(5*time.Second, func() bool {
+				all := h.rec.all("TELEMETRY")
+				last := all[len(all)-1].(telemetry.Sample)
+				return last.PeersTCP == 1 && last.PeersUTP == 1
+			}, "telemetry does not tell TCP from uTP")
+		})
+	}
+}
+
+// Verified pieces in the ring go to peers that lack them, as fast as the user allows.
+func TestSharesWhileStreaming(t *testing.T) {
+	testkit.CheckLeaks(t)
+	c := film(t, 1*mib, 500*mib)
+	trader := testkit.Faults{
+		Missing: func(p int) bool { return p%2 == 0 },
+		Tune:    func(c *torrent.ClientConfig) { c.MaxUnverifiedBytes = 0 },
+	}
+	h := openTest(t, c, testkit.Seed(t, c, testkit.Faults{}, trader))
+	h.selectFile(0, plenty)
+	h.read(0, 40*mib)
+	sent := func() int64 { st := h.Session.t.Stats(); return st.BytesWrittenData.Int64() }
+	h.eventually(10*time.Second, func() bool { return sent() > 5*mib }, "nothing was shared")
+
+	quiet := online
+	quiet.UploadPaused = true
+	h.SetNetwork(quiet)
+	time.Sleep(200 * time.Millisecond) // What was on its way.
+	before := sent()
+	h.read(80*mib, 40*mib)
+	time.Sleep(200 * time.Millisecond)
+	if n := sent(); n != before {
+		t.Errorf("%d bytes shared while paused", n-before)
+	}
 }

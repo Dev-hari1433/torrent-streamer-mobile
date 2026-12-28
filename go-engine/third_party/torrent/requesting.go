@@ -49,6 +49,8 @@ type desiredPeerRequests struct {
 	// Torrent's peers, so if someone else fills them while we're still sorting, our comparisons are
 	// against another peer's states.
 	pieceStatesGen uint64
+	// This many requestIndexes at the start are in the order to request them in already.
+	ordered int
 }
 
 type peerRequestPieceStates struct {
@@ -167,7 +169,8 @@ func (p *desiredPeerRequests) lessByValue(leftRequest, rightRequest RequestIndex
 			// torrent. This would probably require reconsideration of how readahead priority works.
 			ml = ml.Then(cmp.Compare(leftPieceIndex, rightPieceIndex))
 		} else {
-			ml = ml.Then(cmp.Compare(t.pieceRequestOrder[leftPieceIndex], t.pieceRequestOrder[rightPieceIndex]))
+			// Upstream uses a random order here. A stream needs them in order.
+			ml = ml.Then(cmp.Compare(leftPieceIndex, rightPieceIndex))
 		}
 		ml = ml.Then(cmp.Compare(leftRequest, rightRequest))
 	}
@@ -215,7 +218,8 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 		requestIndexes: t.requestIndexes,
 	}
 	candidateLimit := p.requestCandidateLimit()
-	var stealCandidates []RequestIndex
+	now := time.Now()
+	slowSpeed := t.slowSpeed()
 	requestHeap.pieceStates.Clear()
 	requestHeap.pieceStatesGen = t.requestPieceStates.gen
 	t.logPieceRequestOrder()
@@ -227,6 +231,10 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 				return true
 			}
 			if !p.peerHasPiece(pieceIndex) {
+				return true
+			}
+			if pieceExtra.Priority >= PiecePriorityReadahead && p.leaveToFaster(pieceIndex, slowSpeed) {
+				desired.Interested = true
 				return true
 			}
 			requestHeap.pieceStates.Set(pieceIndex, pieceExtra)
@@ -252,48 +260,32 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 					return
 				}
 				requestingPeer := t.requestingPeer(r)
-				if requestingPeer == nil || requestingPeer == p {
+				if requestingPeer == p {
+					// Outstanding already. Considering it again would only slow the heap down.
+					return
+				}
+				if requestingPeer == nil || p.canHurry(pieceExtra.Priority, r, now) {
 					if len(requestHeap.requestIndexes) < candidateLimit {
 						requestHeap.requestIndexes = append(requestHeap.requestIndexes, r)
 					}
-				} else if len(stealCandidates) < candidateLimit {
-					if stealCandidates == nil {
-						stealCandidates = make([]RequestIndex, 0, candidateLimit)
-					}
-					stealCandidates = append(stealCandidates, r)
 				}
 			})
 			return len(requestHeap.requestIndexes) < candidateLimit
 		},
 	)
-	requestHeap.requestIndexes = mergeRequestCandidates(
-		requestHeap.requestIndexes,
-		stealCandidates,
-		candidateLimit,
-	)
+	if !t.hasActiveWebseedRequests() {
+		requestHeap.ordered = len(requestHeap.requestIndexes)
+	}
 	t.assertPendingRequests()
 	desired.Requests = requestHeap
 	return
 }
 
-func mergeRequestCandidates(primary, steal []RequestIndex, limit int) []RequestIndex {
-	remaining := max(0, limit-len(primary))
-	return append(primary, steal[:min(len(steal), remaining)]...)
-}
-
 func (p *PeerConn) requestCandidateLimit() int {
-	// The piece order is already sorted by urgency, partial state,
-	// availability and piece index. Keep enough alternatives to refill the
-	// peer pipeline without rebuilding a heap containing the entire readahead
-	// window after every received 16 KiB chunk.
-	return requestCandidateLimitFor(
-		int(p.t.chunksPerRegularPiece()),
-		int(p.nominalMaxRequests()),
-	)
-}
-
-func requestCandidateLimitFor(chunksPerPiece, nominalMaxRequests int) int {
-	return max(chunksPerPiece*2, nominalMaxRequests*4)
+	// The pieces come in order of urgency, so this only needs to fill the free part of the
+	// pipeline, with some alternatives to choose from.
+	room := p.nominalMaxRequests() - p.numPending()
+	return max(32, room*3/2)
 }
 
 // Update requests if there's a reason assigned.
@@ -379,24 +371,35 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 	if !p.setInterested(next.Interested) {
 		return
 	}
-	more := true
+	more, heaped := true, false
 	orig := next.Requests.requestIndexes
+	ordered := orig[:next.Requests.ordered]
+	next.Requests.requestIndexes = orig[next.Requests.ordered:]
+	rest := next.Requests.requestIndexes
 	requestHeap := heap.InterfaceForSlice(
 		&next.Requests.requestIndexes,
 		next.Requests.lessByValue,
 	)
-	heap.Init(requestHeap)
 
 	t := p.t
+	now := time.Now()
 	originalRequestCount := current.Requests.GetCardinality()
-	for requestHeap.Len() > 0 {
-		numPending := maxRequests(current.Requests.GetCardinality() + current.Cancelled.GetCardinality())
-		if numPending >= p.nominalMaxRequests() {
+	for len(ordered)+requestHeap.Len() > 0 {
+		if p.numPending() >= p.nominalMaxRequests() {
 			break
 		}
-		req := heap.Pop(requestHeap)
-		if cap(next.Requests.requestIndexes) != cap(orig) {
-			panic("changed")
+		var req RequestIndex
+		if len(ordered) > 0 {
+			req, ordered = ordered[0], ordered[1:]
+		} else {
+			if !heaped {
+				heap.Init(requestHeap)
+				heaped = true
+			}
+			req = heap.Pop(requestHeap)
+			if cap(next.Requests.requestIndexes) != cap(rest) {
+				panic("changed")
+			}
 		}
 
 		// don't add requests on receipt of a reject - because this causes request back
@@ -416,17 +419,9 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 				continue
 			}
 
-			// Don't steal from the poor.
-			diff := int64(current.Requests.GetCardinality()) + 1 - (int64(existing.uncancelledRequests()) - 1)
-			// Steal a request that leaves us with one more request than the existing peer
-			// connection if the stealer more recently received a chunk.
-			if diff > 1 || (diff == 1 && !p.lastUsefulChunkReceived.After(existing.lastUsefulChunkReceived)) {
-				continue
-			}
-			// Don't steal a request the current holder has not had time to answer. The tests
-			// above compare queue depths, which say nothing about whether the block is already
-			// on the wire; see ClientConfig.StealRequestGrace.
-			if !t.stealRequestGraceElapsed(req) {
+			// Upstream also moves requests to connections with shorter queues, whatever the piece.
+			// Here only pieces that are needed soon are worth asking for twice.
+			if !p.canHurry(t.piece(t.pieceIndexOfRequestIndex(req)).purePriority(), req, now) {
 				continue
 			}
 			t.cancelRequest(req)
@@ -444,26 +439,8 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 			"couldn't fill apply entire request state [newRequests=%v]",
 			current.Requests.GetCardinality()-originalRequestCount))
 	}
-	newPeakRequests := maxRequests(current.Requests.GetCardinality() - originalRequestCount)
-	// log.Printf(
-	// 	"requests %v->%v (peak %v->%v) reason %q (peer %v)",
-	// 	originalRequestCount, current.Requests.GetCardinality(), p.peakRequests, newPeakRequests, p.needRequestUpdate, p)
-	p.peakRequests = newPeakRequests
-}
-
-// stealRequestGraceElapsed reports whether req has been outstanding with its current holder
-// long enough for another peer to be allowed to take it. Always true when
-// ClientConfig.StealRequestGrace is unset, which is the historical behaviour.
-//
-// The clock is requestState.when, which PeerConn.request rewrites on every issue, so the
-// grace is measured against the current holder rather than the request's total lifetime.
-func (t *Torrent) stealRequestGraceElapsed(req RequestIndex) bool {
-	grace := t.cl.config.StealRequestGrace
-	if grace <= 0 {
-		return true
-	}
-	// The caller has already resolved a requesting peer for req, so the state is present.
-	return time.Since(t.requestState[req].when) >= grace
+	p.pipeline.dry = p.numPending() < p.nominalMaxRequests()
+	p.pipeline.starved = p.pipeline.starved || p.pipeline.dry
 }
 
 // This could be set to 10s to match the unchoke/request update interval recommended by some

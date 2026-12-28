@@ -82,7 +82,7 @@ type PeerConn struct {
 	needRequestUpdate    updateRequestReason
 	updateRequestsTimer  *releasedTimer
 	lastRequestUpdate    time.Time
-	peakRequests         maxRequests
+	pipeline             pipeline
 	lastBecameInterested time.Time
 	priorInterest        time.Duration
 
@@ -774,6 +774,12 @@ func (c *PeerConn) onReadRequest(r Request, startFetch bool) error {
 	if !c.t.havePiece(pieceIndex(r.Index)) {
 		// TODO: Tell the peer we don't have the piece, and reject this request.
 		requestsReceivedForMissingPieces.Add(1)
+		if c.t.hasStorageCap() && c.fastEnabled() {
+			// We had it when we announced it. Upstream closes the connection, which for a ring
+			// means losing every peer that wants something from us.
+			c.reject(r)
+			return nil
+		}
 		return fmt.Errorf("peer requested piece we don't have: %v", r.Index.Int())
 	}
 	// In v2 and hybrid torrents peers see a file's last piece padded with zeros to the piece length
@@ -1937,7 +1943,7 @@ func (pc *PeerConn) onHashRequest(msg *pp.Message) error {
 
 // The actual value to use as the maximum outbound requests.
 func (cn *PeerConn) nominalMaxRequests() maxRequests {
-	return max(1, min(cn.PeerMaxRequests, cn.peakRequests*2, maxLocalToRemoteRequests))
+	return max(1, min(cn.PeerMaxRequests, cn.pipeline.window(int(cn.t.chunkSize)), maxLocalToRemoteRequests))
 }
 
 // Set the Peer loggers. This is given Client loggers, and later Torrent loggers when the Torrent is
@@ -2131,11 +2137,15 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 		return true, errors.New("too many outstanding requests")
 	}
 	ppReq := cn.t.requestIndexToRequest(r)
+	now := time.Now()
+	cn.pipeline.sent(now, cn.wireState.NumRequests())
+	due := now.Add(cn.expectedDelay())
 	panicif.False(cn.wireState.SentRequest(ppReq))
 	cn.requestIndexes().Requests.Add(r)
 	cn.t.requestState[r] = requestState{
 		peer: weak.Make(cn),
-		when: time.Now(),
+		when: now,
+		due:  due,
 	}
 	cn.updateExpectingChunks()
 	for _, f := range cn.callbacks.SentRequest {
@@ -2155,8 +2165,7 @@ func (me *PeerConn) cancel(r RequestIndex) {
 	}
 	me.onDeletedRequest(r)
 	me.handleCancel(r)
-	me.decPeakRequests()
-	if me.isLowOnRequests() {
+	if me.wantsRefill() {
 		me.onNeedUpdateRequests(peerUpdateRequestsPeerCancelReason)
 	}
 }
@@ -2181,9 +2190,13 @@ func (c *PeerConn) remoteRejectedRequest(req Request) bool {
 	r := c.repliedRequest(req, outstanding)
 	if outstanding {
 		c.onDeletedRequest(r)
-		c.decPeakRequests()
 	}
-	if c.isLowOnRequests() {
+	if !outstanding {
+		// The answer to a cancel, which makes room.
+		if c.wantsRefill() {
+			c.onNeedUpdateRequests("cancel answered")
+		}
+	} else if c.numPending() == 0 {
 		c.onNeedUpdateRequests(peerUpdateRequestsRemoteRejectReason)
 	}
 	return true
@@ -2280,7 +2293,8 @@ func (p *PeerConn) uncancelledRequests() uint64 {
 }
 
 func (p *PeerConn) isLowOnRequests() bool {
-	return p.wireState.LowOnRequests()
+	// Three quarters, so that the peer never runs out while a refill is on its way.
+	return p.numPending()*4 <= p.nominalMaxRequests()*3
 }
 
 // Checks a received chunk against what we asked this peer for, and takes it for the Torrent.
@@ -2353,10 +2367,12 @@ func (c *PeerConn) checkReceivedChunk(req RequestIndex, msg *pp.Message, ppReq R
 			panicif.NotEq(c.repliedRequest(ppReq, requested), req)
 		}
 		if requested {
+			now := time.Now()
+			c.pipeline.received(now, len(msg.Piece), now.Sub(c.t.requestState[req].when), c.wireState.NumRequests())
 			c.onDeletedRequest(req)
 		}
 		if intended {
-			if c.isLowOnRequests() {
+			if c.wantsRefill() {
 				c.onNeedUpdateRequests("Peer.receiveChunk deleted request")
 			}
 		} else {

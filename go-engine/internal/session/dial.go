@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -13,6 +14,12 @@ const (
 	handshakeLimit = 30 * time.Second
 	// Trackers get this long after the end to hear that we have stopped.
 	farewell = time.Second
+	// uTP is much slower than TCP here, since every packet passes through user space. A peer
+	// that accepts both would otherwise get whichever answers first.
+	utpDelay = time.Second
+	// The kernel grows TCP buffers by itself, up to a limit far above what an app may set, and
+	// stops doing so once an app sets one. UDP buffers stay at their small default unless set.
+	udpBuffer = 4 << 20
 )
 
 // bound ties new connections to a context. The library goes on with dials and handshakes
@@ -51,6 +58,15 @@ type peerDialer struct {
 }
 
 func (d peerDialer) Dial(ctx context.Context, addr string) (net.Conn, error) {
+	if strings.HasPrefix(d.DialerNetwork(), "udp") {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-d.ctx.Done():
+			return nil, d.ctx.Err()
+		case <-time.After(utpDelay):
+		}
+	}
 	return d.dial(ctx, func(ctx context.Context) (net.Conn, error) { return d.Dialer.Dial(ctx, addr) })
 }
 
@@ -61,6 +77,16 @@ func bindDialers(ctx context.Context, client *torrent.Client) {
 			client.AddDialer(peerDialer{d, bound{ctx}})
 		}
 	}
+}
+
+// listenPacket opens the socket that uTP and the DHT share.
+func listenPacket(network, addr string) (net.PacketConn, error) {
+	pc, err := net.ListenPacket(network, addr)
+	if udp, ok := pc.(*net.UDPConn); ok {
+		_ = udp.SetReadBuffer(udpBuffer) // The kernel applies its own limit.
+		_ = udp.SetWriteBuffer(udpBuffer)
+	}
+	return pc, err
 }
 
 // trackerDial returns a dial function for HTTP trackers, bound to ctx plus farewell.
