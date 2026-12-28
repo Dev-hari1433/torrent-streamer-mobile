@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("d4:infod5:filesld6:lengthi40000e4:pathl12:a S01E01.mkveed6:lengthi9e4:pathl15:a S01E01.en.srteee4:name4:Show12:piece lengthi16384e6:pieces60:\xff\xf2\\6\f\x02\x80\xaf\xecfj\xa7\x93/b\xe6H\xfd\x8b\x11\xc1H-W\xf6P\xe3\x13\x19!>l?#G\xdb2O\x14\x9f\xa6U\x83\xb5,\xecѷ\xdf\x05P]\xa1W\xe15a\t+\x96ee")
