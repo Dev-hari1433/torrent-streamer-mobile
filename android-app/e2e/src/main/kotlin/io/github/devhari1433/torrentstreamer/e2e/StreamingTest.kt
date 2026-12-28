@@ -75,7 +75,7 @@ class StreamingTest {
         tap(By.res("settings"))
         find(By.text("Upload limit"))
         shot("settings")
-        repeat(3) { scrollDown() }
+        scrollTo(By.res("open-licences"))
         shot("settings-end")
         tap(By.res("open-licences"))
         find(By.textContains("GNU General Public License"))
@@ -149,8 +149,8 @@ class StreamingTest {
             Log.i("StreamingTest", device.findObjects(By.clazz("android.widget.TextView")).joinToString(transform = ::textOf))
             Thread.sleep(2_000)
         }
+        scrollTo(By.text("Pieces"))
         repeat(2) { scrollDown() }
-        find(By.text("Pieces"))
         shot("stats-map")
         device.pressBack()
 
@@ -401,6 +401,12 @@ class StreamingTest {
     private fun scrollDown() {
         val x = device.displayWidth / 2
         device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 4, 20)
+    }
+
+    /** How far down it is depends on the screen, so this scrolls until it shows. */
+    private fun scrollTo(selector: BySelector) {
+        repeat(6) { if (!device.hasObject(selector)) scrollDown() }
+        find(selector)
     }
 
     private fun chooseFile(name: String) {
