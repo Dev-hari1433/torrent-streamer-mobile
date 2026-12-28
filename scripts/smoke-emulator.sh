@@ -98,6 +98,13 @@ sh 'wm dismiss-keyguard'
 sh 'settings put secure immersive_mode_confirmations confirmed'
 # Nor may messages about other apps cover ours. That ours stops responding is checked in the log.
 sh 'settings put global hide_error_dialogs 1'
+# Google's own apps start again and again, and take the processor from the film. On Android 16 this
+# once stopped a thread of the system for so long that Android itself crashed.
+for package in gms googlequicksearchbox dialer apps.photos apps.messaging apps.safetyhub apps.wellbeing \
+  apps.maps apps.youtube.music youtube gm calendar; do
+  sh "pm disable-user --user 0 com.google.android.$package" >/dev/null 2>&1 || true
+done
+echo "processors: $(sh nproc)"
 # Android goes on starting for a while, in which even its own screens may not respond.
 settled() {
   local total idle before_total before_idle

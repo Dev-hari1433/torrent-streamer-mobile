@@ -454,7 +454,8 @@ class StreamingTest {
         repeat(10) {
             if (!device.hasObject(By.res("seek"))) {
                 device.click(device.displayWidth / 2, device.displayHeight / 4)
-                device.wait(Until.hasObject(By.res("seek")), 2_000)
+                // A slow emulator needs a while. Another touch too early would hide them again.
+                device.wait(Until.hasObject(By.res("seek")), 5_000)
             }
             try {
                 use()?.let { return it }
