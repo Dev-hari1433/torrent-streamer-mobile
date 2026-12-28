@@ -264,5 +264,5 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 - [x] Mobile data off until the user allows it, for one stream or for good. Once allowed, it has the same limits as Wi-Fi.
 - [x] Upload limited to 4 MB/s, also on mobile data. It was 256 KB/s, and off on mobile data, until Phase 3.
 - [x] Stream stops after 10 paused minutes.
-- [x] Torrents with pieces over 64 MiB refused; on low-RAM phones, 64 MiB pieces are refused too.
+- [x] Pieces of any usual size can be streamed. Until v1.1, torrents with pieces over 64 MiB were refused.
 - [x] GitHub Releases as the assumed channel; Google Play policy not yet researched.

@@ -25,7 +25,7 @@ Torrent Streamer plays a video from a magnet link or a `.torrent` file while it 
   <tr>
     <td width="33%"><img src="docs/images/home.jpg" alt="Home screen: paste a magnet link or open a .torrent file"></td>
     <td width="33%"><img src="docs/images/picker.jpg" alt="List of episodes, sorted by season"></td>
-    <td width="33%"><img src="docs/images/settings.jpg" alt="Settings: mobile data, upload limit, uTP, trackers"></td>
+    <td width="33%"><img src="docs/images/settings.jpg" alt="Settings: Fast seek, mobile data, upload limit, connection type"></td>
   </tr>
   <tr>
     <td align="center">Paste a link</td>
@@ -39,8 +39,8 @@ Torrent Streamer plays a video from a magnet link or a `.torrent` file while it 
 **Streaming**
 - Starts as soon as the first pieces are there, and fetches what the player needs next first.
 - Files from a few megabytes to 100 GB and more, in the same small cache: 64 to 512 MB, in memory on most phones.
-- Fast jumps: the film goes on with the first data that arrives, and the rest is checked in the background.
-- Up to 200 peers over TCP and uTP, found through trackers, DHT, peer exchange and the local network.
+- **Fast seek**: after a jump, the fastest peers fetch the new place first and the film goes on with the first data that arrives. The last picture stays until then.
+- Up to 200 peers over TCP and uTP, on every network, found through trackers, DHT, peer exchange and the local network.
 - The same speed on mobile data as on Wi-Fi, and films go on when the phone changes between them.
 
 **Player**
@@ -48,7 +48,7 @@ Torrent Streamer plays a video from a magnet link or a `.torrent` file while it 
 - AC3, E-AC3, DTS and TrueHD sound on phones that cannot decode them.
 - Subtitles from the file or beside it, with size and timing.
 - Picture-in-picture, sound in the background, next episode, and continuing where you stopped until you close the app.
-- Live statistics of the swarm, with a map of the pieces.
+- Live statistics of the swarm, with the time of the last jump, the fast peers and a map of the pieces.
 
 <img src="docs/images/gestures.jpg" width="100%" alt="Swiping sideways over the picture shows the new position before the film jumps there">
 
@@ -81,17 +81,26 @@ flowchart LR
     end
 ```
 
-- **The engine** is written in Go around a [patched copy](go-engine/third_party/torrent/PATCHES.md) of [anacrolix/torrent](https://github.com/anacrolix/torrent). A scheduler follows the playhead and moves late blocks to faster peers.
+- **The engine** is written in Go around a [patched copy](go-engine/third_party/torrent/PATCHES.md) of [anacrolix/torrent](https://github.com/anacrolix/torrent). A scheduler follows the playhead. After a jump it cancels the old requests, gives the new place to the fastest peers, and asks a second peer for blocks that are late.
 - **The cache** is a ring of whole pieces. What you have watched makes room for what comes next, so even a 100 GB film needs no more than 512 MB, apart from rare torrents with pieces of more than 100 MB.
 - **The player** is Media3 ExoPlayer with a Compose interface. It reads from a server that only this phone can reach, with a new secret token for each stream.
 
-Every piece is checked against the torrent's hash before the player sees it.
+Every piece is checked against the torrent's hash. With Fast seek, which is on by default, the player may read a piece while it is still arriving. If the check then fails, the piece is thrown away and fetched again, which can show as a short glitch. With Fast seek off, the player only gets checked data, and jumps take longer.
 
 ### Speed
 
-The unpatched library let each connection stand idle between batches of requests. This is what changed on simulated lines, with 1 MiB pieces:
+**Jumps.** The time until the first 2 MiB arrive after a jump to a place that is not loaded yet, in a simulated swarm (median of five jumps):
 
-| Peers | Distance (round trip) | Unpatched | Torrent Streamer |
+| Film | v1.0 | v1.1 with Fast seek |
+|---|---|---|
+| 30 GB, 16 MiB pieces | 0.95 s | **0.48 s** |
+| 120 GB, 64 MiB pieces | 2.70 s | **0.46 s** |
+
+`go test -tags=nosqlite,noboltdb,nowebtorrent -run TestClimaxSeek -v ./testkit` in `go-engine` repeats this test for the current version.
+
+**Download.** The unpatched library let each connection stand idle between batches of requests. This is what changed on simulated lines, with 1 MiB pieces, measured for v1.0:
+
+| Peers | Distance (round trip) | Unpatched | Patched |
 |---|---|---|---|
 | 1 | 50 ms | 16.8 MB/s | **145.9 MB/s** |
 | 1 | 150 ms | 7.1 MB/s | **43.1 MB/s** |
@@ -144,7 +153,7 @@ CI runs both, the engine on x86-64 and ARM64 with the race detector. It then str
 - One stream at a time, and no way to keep a download.
 - Dolby Vision profile 5 needs a phone with a Dolby Vision decoder. Other phones show an explanation instead of wrong colours.
 - Stereo TrueHD tracks are not supported, because [they stop the player](https://github.com/androidx/media/issues/1843).
-- Torrents with pieces larger than 64 MiB cannot be streamed. On phones with little memory the limit is 32 MiB.
+- Torrents with very large pieces need a bigger cache, because five pieces must fit: 640 MB for pieces of 128 MiB. If memory is short, the cache moves to temporary storage. Pieces above about 800 MB cannot be streamed.
 
 ## Licence
 
