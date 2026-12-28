@@ -3,6 +3,7 @@ package io.github.devhari1433.torrentstreamer.e2e
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.PointF
+import android.graphics.Rect
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -136,6 +137,7 @@ class StreamingTest {
         menu("Speed", By.text("1×"))
         menu("Picture size", By.text("Fill and crop"))
 
+        freshControls()
         onControls { device.findObject(By.res("swarm"))?.click() }
         find(By.text("Video needs"))
         find(By.text("RAM"))
@@ -312,29 +314,30 @@ class StreamingTest {
         awaitPlaying()
         press("Small window")
         await("no small window", 15_000) { isSmall() }
-        Thread.sleep(2_000)
-        assertTrue("the small window does not play", isPlaying())
+        // Android 8 shows the buttons for a while when the window opens.
+        Thread.sleep(6_000)
+        assertTrue("the small window does not play", isPlaying() && isForeground())
         repeat(5) {
-            // The first touch shows its buttons.
-            val window = device.findObject(By.pkg(APP))?.visibleBounds ?: return@repeat
+            val window = smallWindow() ?: return@repeat
+            // The first touch shows the buttons.
             device.click(window.centerX(), window.centerY())
             val close = device.wait(Until.findObject(By.res("com.android.systemui", "dismiss")), 1_000)
             if (close != null) {
                 close.click()
             } else {
-                // Android 8 shows the button to people but not to tests. The window has grown by now.
-                val bounds = Regex("""bounds=\[-?\d+,(-?\d+)]\[(-?\d+),""").find(smallWindow().orEmpty())
-                val (top, right) = bounds?.destructured ?: return@repeat
+                // Android 8 shows the button to people but not to tests. It may have moved the window.
+                val now = smallWindow() ?: return@repeat
                 val corner = (24 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
-                device.click(right.toInt() - corner, top.toInt() + corner)
+                device.click(now.right - corner, now.top + corner)
             }
-            // Its buttons go away, or a touch in the middle would open the whole screen.
-            Thread.sleep(4_000)
+            // The buttons go away, or a touch in the middle would open the whole screen.
+            Thread.sleep(5_000)
         }
         shot("closed")
-        await("the film goes on after its window was closed", 15_000) {
-            !isPlaying() && "PlaybackService" !in shell("dumpsys activity services $APP").substringBefore("Connection bindings")
-        }
+        // Android 16 keeps the screen in the list of recent apps, and with it an idle service.
+        await("the film goes on after its window was closed", 15_000) { !isPlaying() && !isForeground() }
+        view(null)
+        find(By.res("paste"))
     }
 
     // The app
@@ -363,6 +366,7 @@ class StreamingTest {
     }
 
     private fun press(button: String) {
+        freshControls()
         onControls { device.findObject(By.desc(button))?.click() }
     }
 
@@ -371,12 +375,26 @@ class StreamingTest {
         press("Audio and subtitles")
         tap(choice)
         device.pressBack()
-        assertTrue("the list did not close", device.wait(Until.gone(By.res("tracks")), 10_000))
+        assertTrue("the list did not close", device.wait(Until.gone(choice), 10_000))
     }
 
     private fun menu(name: String, choice: BySelector) {
+        freshControls()
         onControls { device.findObject(By.descStartsWith(name))?.click() }
         tap(choice)
+    }
+
+    /**
+     * Before a touch on a button. Controls that have been there for a while could hide between
+     * finding the button and touching it, so they have to come up again, for another three seconds.
+     */
+    private fun freshControls() {
+        if (!device.hasObject(By.res("seek"))) return
+        device.click(device.displayWidth / 2, device.displayHeight / 4)
+        // They stay while the film is paused, which is just as good.
+        device.wait(Until.gone(By.res("seek")), 4_000)
+        // Two quick touches would be one gesture.
+        Thread.sleep(500)
     }
 
     /**
@@ -400,6 +418,7 @@ class StreamingTest {
     }
 
     private fun seek(fraction: Double) {
+        freshControls()
         val bar = onControls { device.findObject(By.res("seek"))?.visibleBounds }
         val from = bar.left + bar.width() / 2
         val to = bar.left + (bar.width() * fraction).toInt()
@@ -416,12 +435,14 @@ class StreamingTest {
         .lineSequence().firstOrNull { "state=PlaybackState" in it }.orEmpty()
 
     private fun isPlaying(): Boolean = playback().contains(Regex("""state=(PLAYING\()?3"""))
+    private fun isForeground(): Boolean = "isForeground=true" in shell("dumpsys activity services $APP")
     private fun speed(): Float? = Regex("""speed=([\d.]+)""").find(playback())?.groupValues?.get(1)?.toFloat()
     /** Before Android 9 the small window is known only by the number of its stack. */
-    private fun smallWindow(): String? =
-        shell("am stack list").split(Regex("(?=(Stack|RootTask) id=)")).firstOrNull {
-            APP in it && (it.startsWith("Stack id=4 ") || "pinned" in it)
-        }
+    private fun smallWindow(): Rect? =
+        shell("am stack list").split(Regex("(?=(Stack|RootTask) id=)"))
+            .firstOrNull { APP in it && (it.startsWith("Stack id=4 ") || "pinned" in it) }
+            ?.let { Regex("""bounds=\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]""").find(it) }
+            ?.groupValues?.drop(1)?.map(String::toInt)?.let { (left, top, right, bottom) -> Rect(left, top, right, bottom) }
 
     private fun isSmall(): Boolean = smallWindow() != null
 

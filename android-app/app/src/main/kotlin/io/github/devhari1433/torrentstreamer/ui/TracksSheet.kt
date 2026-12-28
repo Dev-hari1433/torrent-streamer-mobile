@@ -29,7 +29,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
@@ -61,11 +60,7 @@ fun TracksSheet(
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     sheetMaxWidth = 800.dp,
 ) {
-    BoxWithConstraints(
-        Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)
-            // A sheet is a window of its own, which does not take this over from the screen.
-            .semantics { testTagsAsResourceId = true }.testTag("tracks"),
-    ) {
+    BoxWithConstraints(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         if (maxWidth >= 560.dp) {
             Row {
                 Audio(player, ui, Modifier.weight(1f))
