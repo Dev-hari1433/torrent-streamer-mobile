@@ -64,7 +64,7 @@ func (e *Engine) SelectFile(sessionID string, fileIndex int32, policyJSON string
 func (e *Engine) SetNetwork(networkJSON string) error
 
 // SetUploadLimit changes the upload cap at once, also for the current stream.
-// The minimum is 16384.
+// 0 removes it. Otherwise the minimum is 16384.
 func (e *Engine) SetUploadLimit(bytesPerSec int64) error
 
 // SetMemoryPressure applies level 0 (normal) to 3 (critical).
@@ -123,13 +123,16 @@ interface TorrentEngine {
   "enableDht": true,
   "enablePex": true,
   "enableLsd": true,
-  "uploadLimitBytesPerSec": 262144,
-  "maxPeersUnmetered": 100,
-  "maxPeersMetered": 45,
+  "enableUtp": true,
+  "uploadLimitBytesPerSec": 4194304,
+  "maxPeersUnmetered": 160,
+  "maxPeersMetered": 60,
   "telemetryIntervalMs": 1000,
   "logLevel": "warn"
 }
 ```
+
+`uploadLimitBytesPerSec: 0` means no limit. The values above are also the defaults for missing fields.
 
 `listenPort: 0` chooses a random BitTorrent port. The library default of 42069 is not used, as a fixed port can clash and identifies the app.
 
@@ -156,10 +159,13 @@ interface TorrentEngine {
   "connected": true,
   "metered": false,
   "downloadsAllowed": true,
+  "uploadPaused": false,
   "interfaceName": "wlan0",
   "generation": 7
 }
 ```
+
+`uploadPaused` stops all seeding while downloads go on. The app sets it on metered networks unless the user allows seeding there.
 
 `generation` increases whenever the default network changes, which tells Go to drop dead sockets. Kotlin supplies `interfaceName` for LSD because listing network interfaces from Go is restricted on recent Android versions.
 
@@ -356,6 +362,10 @@ Sent every `telemetryIntervalMs` while a session is active.
   "peersConnected": 87,
   "seedersConnected": 61,
   "peersKnown": 412,
+  "peersTcp": 64,
+  "peersUtp": 23,
+  "peersActive": 31,
+  "peersChoked": 40,
   "prebufferPct": 100,
   "cacheUsedMB": 302.0,
   "cacheCapMB": 335.5,
@@ -366,6 +376,8 @@ Sent every `telemetryIntervalMs` while a session is active.
   "downloadedMB": 40590.1,
   "wastedMB": 12.4,
   "hashFailures": 0,
+  "ringFillMBps": 14.0,
+  "blockingWaitMs": 0,
   "pieceMap": {"first": 1199, "states": "VPVVVVVVF"}
 }
 ```
@@ -375,6 +387,11 @@ Sent every `telemetryIntervalMs` while a session is active.
 | `downMBps`, `upMBps` | Payload rate, 3-second moving average, 1 MB = 1,000,000 bytes |
 | `requiredMBps` | File bytes divided by duration. `null` until Kotlin knows the duration, which it then fills in itself |
 | `seedersConnected` | Connected peers that have the whole torrent |
+| `peersTcp`, `peersUtp` | Connected peers by transport |
+| `peersActive` | Peers that we await data from |
+| `peersChoked` | Peers that refuse us data for now |
+| `ringFillMBps` | Rate at which verified pieces enter the ring, 3-second moving average |
+| `blockingWaitMs` | The longest time the player waited for a piece since the last sample |
 | `prebufferPct` | Verified share of the pieces that end `PREBUFFERING` (playhead and next, or one piece of 32 MiB or more), 0 to 100. Fixed at 100 once streaming |
 | `bufferedAheadMB` | Verified bytes contiguous from the playhead |
 | `cacheUsedMB` | Occupied slots times piece length |

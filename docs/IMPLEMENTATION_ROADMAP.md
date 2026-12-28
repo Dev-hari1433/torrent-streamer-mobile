@@ -1,10 +1,10 @@
 # Implementation Roadmap
 
-Status: approved on 27 December 2026. Phase 2 is delivered in two batches: M0 to M4, then M5 to M9 after a review of the first.
+Status: Phase 2 is complete. Phase 3 is done except for the physical devices in P3.1 and P3.3; section 3 has the details.
 
 ## 1. Repository layout
 
-The milestone that creates each part is in brackets. Everything exists except the P3 parts.
+The milestone that creates each part is in brackets.
 
 ```text
 /
@@ -13,9 +13,12 @@ The milestone that creates each part is in brackets. Everything exists except th
 │   ├── ARCHITECTURE.md
 │   ├── CONTRACTS.md
 │   ├── TECH_DECISIONS_AND_RISKS.md
-│   └── IMPLEMENTATION_ROADMAP.md
+│   ├── IMPLEMENTATION_ROADMAP.md
+│   └── RELEASING.md                    How to make a release [P3.5]
+├── licences/                           Licence texts that the build does not contain [P3.5]
 ├── go-engine/
 │   ├── go.mod, go.sum                  [M0]
+│   ├── third_party/                    The torrent library with our patch [P3.2]
 │   ├── torrentengine/                  Package bound by gomobile: facade, events, errors [M0, M4]
 │   ├── internal/
 │   │   ├── ringstore/                  Slots, presence bitmap, RAM and disk backing [M1]
@@ -41,7 +44,13 @@ The milestone that creates each part is in brackets. Everything exists except th
 │   ├── smoke-emulator.sh               Streams to the release APK on an emulator [M0, M9]
 │   ├── make-test-media.sh              Videos for that, with add_dolby_vision_box.py [M9]
 │   ├── check-needed-libs.sh            No native library depends on a missing one [M9]
-│   └── check-media3-abi.sh             Decision D1 link check, with media3_abi.py [M0]
+│   ├── check-media3-abi.sh             Decision D1 link check, with media3_abi.py [M0]
+│   ├── torrent-library.sh              Copies, patches and checks the torrent library [P3.2]
+│   ├── fuzz.sh                         Every fuzz test for a given time [P3.4]
+│   ├── audit-dependencies.py           Known vulnerabilities in the Android libraries [P3.4]
+│   ├── licences.py                     Data of the licence screen [P3.5]
+│   ├── release-key.sh                  Checks the signing secrets [P3.5]
+│   └── source-archive.sh               Complete source for the GPL [P3.5]
 └── .github/workflows/
     ├── ci.yml                          Every pull request [M0]
     └── release.yml                     Signed build on a version tag [P3.5]
@@ -150,12 +159,8 @@ Home (paste magnet, open `.torrent`, handle `magnet:` links), file picker, playe
 - TalkBack can operate the full path from paste to playback. Touch targets are at least 48 dp.
 - Statistics show the fields in CONTRACTS 3.3.
 - Starting on mobile data while it is off shows a one-tap "Allow mobile data for this stream?" dialog.
-- Settings has the upload cap (256 KB/s by default, Wi-Fi presets up to 2 MB/s).
+- Settings has the upload cap.
 - Playback starts only after the engine leaves `PREBUFFERING`.
-
-### M8. Dropped
-
-The optional Upstash metadata cache was removed on 27 December 2026, before it was built. Metadata comes from the swarm or a `.torrent` file.
 
 ### M9. Integration
 
@@ -166,6 +171,16 @@ The optional Upstash metadata cache was removed on 27 December 2026, before it w
 ## 3. Phase 3: testing, hardening and shipping
 
 Performance numbers below are targets to measure. If the first measurements show one is unrealistic, it is changed openly in this file.
+
+### Status
+
+| Part | State |
+|---|---|
+| P3.1 | Emulators with Android 8 and 16, and both page sizes. **Open:** physical phones |
+| P3.2 | Measured on simulated lines, see `TestThroughput` and D7. **Open:** real swarms on a phone |
+| P3.3 | 500 cycles and all listed faults are tests. **Open:** the 7-hour and 60-minute sessions on a phone |
+| P3.4 | Done |
+| P3.5 | Done. The first release waits for the phone test |
 
 ### P3.1. Device and format matrix
 
@@ -205,13 +220,13 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 - Hostile torrents: path traversal names, huge file counts, overlapping sizes, oversized metadata.
 - Release logs contain no infohash, title or magnet.
 - After 20 streams, app storage contains only settings.
-- Parser fuzzing in a scheduled CI job, one hour per target. In Phase 2 each target ran for two minutes on a development machine, and CI runs only the seed cases.
+- Parser fuzzing: 30 seconds per target on every pull request, and the seed cases with every test run.
 - Known-vulnerability scan of Go and Gradle dependencies.
 
 ### P3.5. Release
 
-- `release.yml` builds a signed APK from a version tag, using a key held in GitHub Secrets.
-- Licence notices and the GPL-3.0 text and source offer (D2, option A) ship with the app.
+- `release.yml` runs all tests and then builds signed APKs from a version tag, using a key held in GitHub Secrets. RELEASING.md has the steps.
+- Licence notices and the GPL-3.0 text ship with the app, and the complete source with every release (D2, option A).
 - Staged release: internal, then a small beta, then public. Each APK has a published SHA-256.
 
 ## 4. Definition of done for each milestone
@@ -247,7 +262,7 @@ Measured on a controlled swarm that supplies twice the video bitrate.
 **Approved defaults**
 
 - [x] Mobile data off until the user allows it.
-- [x] Upload limited to 256 KB/s.
+- [x] Upload limited to 4 MB/s, and off on mobile data. It was 256 KB/s until Phase 3.
 - [x] Stream stops after 10 paused minutes.
 - [x] Torrents with pieces over 64 MiB refused; on low-RAM phones, 64 MiB pieces are refused too.
 - [x] GitHub Releases as the assumed channel; Google Play policy not yet researched.
