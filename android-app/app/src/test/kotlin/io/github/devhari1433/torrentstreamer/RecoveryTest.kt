@@ -3,6 +3,7 @@ package io.github.devhari1433.torrentstreamer
 import io.github.devhari1433.torrentstreamer.playback.HangDetector
 import io.github.devhari1433.torrentstreamer.playback.Recovery
 import io.github.devhari1433.torrentstreamer.playback.RecoveryPolicy
+import io.github.devhari1433.torrentstreamer.playback.SeekTimer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +38,16 @@ class RecoveryTest {
     @Test
     fun `an error that is certain to return is not tried again`() =
         assertEquals(Recovery.GIVE_UP, policy.next(sound = false, lasting = true, nowMs = 0))
+
+    @Test
+    fun `a jump is timed from the last wish of the user`() {
+        val timer = SeekTimer()
+        assertEquals(null, timer.finish(5))
+        timer.start(1_000)
+        timer.start(3_000)
+        assertEquals(1_800L, timer.finish(4_800))
+        assertEquals(null, timer.finish(9_000))
+    }
 
     @Test
     fun `waiting with a full buffer is a hang after eight seconds`() {

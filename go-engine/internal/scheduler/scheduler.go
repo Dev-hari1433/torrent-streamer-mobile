@@ -19,6 +19,12 @@ type Pieces interface {
 	SetPriority(piece int, p types.PiecePriority)
 	// Refresh makes the library read the piece's completion from the store again (S3).
 	Refresh(piece int)
+	// Forget makes the library fetch every block of a piece. It otherwise takes blocks for
+	// present that came before the piece left the ring.
+	Forget(piece int)
+	// Hold and Release enclose a pass, so that all its changes take effect together.
+	Hold()
+	Release()
 }
 
 // Update describes the window after a pass.
@@ -62,6 +68,7 @@ type Scheduler struct {
 	plan   ringstore.Plan
 	center int // playhead piece of the main window
 	prios  map[int]types.PiecePriority
+	pin    int // the piece with the file's index, or -1
 }
 
 // New returns a scheduler positioned at the start of the file.
@@ -70,7 +77,7 @@ func New(cfg Config) *Scheduler {
 		cfg: cfg, wake: make(chan struct{}, 1),
 		pos: cfg.File.Begin, starting: cfg.Plan.Anchor > 0, aux: -1,
 		trailing: cfg.Plan.Trailing, plan: cfg.Plan, center: cfg.File.Begin,
-		prios: map[int]types.PiecePriority{},
+		prios: map[int]types.PiecePriority{}, pin: -1,
 	}
 }
 
@@ -138,7 +145,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 // layout is the set of pieces to keep. Trailing pieces are kept but not wanted.
 type layout struct {
 	trailing, forward ringstore.Range
-	extra             []ringstore.Range // anchor and borrowed piece
+	extra             []ringstore.Range // anchor, index and borrowed piece
 	blocking          int
 }
 
@@ -148,7 +155,7 @@ func (l layout) keep() []ringstore.Range {
 
 // arrange lays the window around pos. center is the window's previous playhead piece.
 // It returns the layout and the new center.
-func arrange(plan ringstore.Plan, file ringstore.Range, pos int, starting bool, aux, trailingLimit, center int) (layout, int) {
+func arrange(plan ringstore.Plan, file ringstore.Range, pos int, starting bool, aux, pin, trailingLimit, center int) (layout, int) {
 	if plan.WholeFile {
 		l := layout{forward: file, trailing: ringstore.Range{Begin: file.Begin, End: file.Begin}, blocking: pos}
 		if aux >= 0 {
@@ -170,6 +177,12 @@ func arrange(plan ringstore.Plan, file ringstore.Range, pos int, starting bool, 
 	if aux >= 0 && !anchor.Contains(aux) {
 		reserved++
 	}
+	if plan.Slots <= ringstore.MinSlots || pin == aux || anchor.Contains(pin) {
+		pin = -1
+	}
+	if pin >= 0 {
+		reserved++
+	}
 	plan.Trailing = min(plan.Trailing, trailingLimit)
 	l := layout{
 		trailing: ringstore.Range{Begin: max(file.Begin, pos-plan.Trailing), End: pos},
@@ -181,6 +194,9 @@ func arrange(plan ringstore.Plan, file ringstore.Range, pos int, starting bool, 
 	}
 	if aux >= 0 {
 		l.extra = append(l.extra, ringstore.Range{Begin: aux, End: aux + 1})
+	}
+	if pin >= 0 {
+		l.extra = append(l.extra, ringstore.Range{Begin: pin, End: pin + 1})
 	}
 	return l, pos
 }
@@ -241,9 +257,14 @@ func (s *Scheduler) pass() {
 	if shrink {
 		s.plan = s.plan.WithSlots(shrinkTo)
 	}
-	l, center := arrange(s.plan, s.cfg.File, pos, starting, aux, trailing, s.center)
+	if s.pin < 0 && starting && !s.plan.WholeFile && pos >= max(s.cfg.File.Begin+1, s.cfg.File.End-s.plan.Anchor) {
+		// The player reads the index at the end of the film. It may want it again at every jump.
+		s.pin = pos
+	}
+	l, center := arrange(s.plan, s.cfg.File, pos, starting, aux, s.pin, trailing, s.center)
 	next := priorities(l, s.plan.PieceLength, s.cfg.Store.Verified)
 
+	s.cfg.Pieces.Hold()
 	// 1. Stop requesting pieces that leave, before their slots go.
 	for p := range s.prios {
 		if _, ok := next[p]; !ok {
@@ -264,11 +285,16 @@ func (s *Scheduler) pass() {
 	}
 	// 3. Request what is new.
 	for p, prio := range next {
-		if s.prios[p] != prio {
+		old, known := s.prios[p]
+		if !known && !s.cfg.Store.Status(ringstore.Range{Begin: p, End: p + 1})[0].Present {
+			s.cfg.Pieces.Forget(p)
+		}
+		if old != prio {
 			s.cfg.Pieces.SetPriority(p, prio)
 			s.prios[p] = prio
 		}
 	}
+	s.cfg.Pieces.Release()
 	s.center = center
 	if s.cfg.OnUpdate != nil {
 		u := Update{Piece: center, Window: ringstore.Range{Begin: l.trailing.Begin, End: l.forward.End}, Blocking: l.blocking, BlockingVerified: s.cfg.Store.Verified(l.blocking), Starting: starting}

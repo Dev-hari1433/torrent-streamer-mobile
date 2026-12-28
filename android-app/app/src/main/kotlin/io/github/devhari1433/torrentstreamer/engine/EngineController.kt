@@ -27,6 +27,7 @@ interface GoEngine {
     fun selectFile(session: String, index: Int, policy: String): String
     fun setNetwork(network: String)
     fun setUploadLimit(bytesPerSec: Long)
+    fun setFastSeek(on: Boolean)
     fun setMemoryPressure(level: Int)
     fun close(timeoutMs: Int)
 
@@ -61,6 +62,7 @@ class EngineController(
     private var network: NetworkState? = null
     private var pressure = 0
     private var uploadLimit: Long? = null
+    private var fastSeek: Boolean? = null
 
     override suspend fun open(source: TorrentSource): Flow<EngineEvent> = call {
         close()
@@ -72,6 +74,7 @@ class EngineController(
         try {
             network?.let { go.setNetwork(json.encodeToString(it)) }
             uploadLimit?.let(go::setUploadLimit)
+            fastSeek?.let(go::setFastSeek)
             go.setMemoryPressure(pressure)
             session = when (source) {
                 is TorrentSource.Magnet -> go.openMagnet(source.uri)
@@ -106,6 +109,11 @@ class EngineController(
     override suspend fun setUploadLimit(bytesPerSec: Long) = tell {
         uploadLimit = bytesPerSec
         engine?.setUploadLimit(bytesPerSec) ?: Unit
+    }
+
+    override suspend fun setFastSeek(on: Boolean) = tell {
+        fastSeek = on
+        engine?.setFastSeek(on) ?: Unit
     }
 
     override suspend fun stop() = withContext(NonCancellable + dispatcher) { close() }

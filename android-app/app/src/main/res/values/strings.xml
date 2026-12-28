@@ -47,6 +47,9 @@
 
     <string name="buffering_title">Getting the first pieces</string>
     <string name="buffering">Buffering</string>
+    <string name="seeking_label">Seeking</string>
+    <string name="seeking">Seeking… %1$s</string>
+    <string name="seeking_percent">Seeking… %1$s · %2$d%%</string>
     <string name="prebuffer">%1$d%% ready</string>
     <string name="peers_line">%1$d connected, %2$d with the whole file</string>
     <string name="rate_line">%1$s down</string>
@@ -65,6 +68,10 @@
     <string name="stats_download">Download</string>
     <string name="stats_upload">Upload</string>
     <string name="stats_needed">Video needs</string>
+    <string name="stats_seek">Last seek</string>
+    <string name="stats_no_seek">None yet</string>
+    <string name="stats_seconds">%1$.1f s</string>
+    <string name="stats_fast">Active fast peers</string>
     <string name="stats_peers">Connected</string>
     <string name="stats_seeders">With whole file</string>
     <string name="stats_known">Known</string>
@@ -169,8 +176,13 @@
     <string name="upload_unlimited">No limit</string>
     <string name="upload_mobile">Upload on mobile data</string>
     <string name="upload_mobile_text">Keeps mobile data as fast as Wi-Fi, because most sharers send more to people who share. Turn this off to use less data.</string>
-    <string name="utp_title">Use uTP</string>
-    <string name="utp_text">Reaches sharers that TCP cannot. TCP always goes first. Turn this off if your router becomes slow. Applies to the next stream.</string>
+    <string name="fast_seek_title">Fast seek</string>
+    <string name="fast_seek_text">After a jump, playback starts with the first data that arrives and checks it in the background. A damaged piece can cause a short glitch, and is then fetched from someone else. When off, every piece is checked first, so jumps take longer.</string>
+    <string name="transport_title">Connection type</string>
+    <string name="transport_text">uTP reaches sharers that TCP cannot, but TCP is usually faster. Applies to the next stream.</string>
+    <string name="transport_auto">Automatic: TCP first, uTP when needed</string>
+    <string name="transport_tcp">Prefer TCP: uTP only as a last resort</string>
+    <string name="transport_utp">uTP first</string>
     <string name="mobile_setting">Always allow mobile data</string>
     <string name="mobile_setting_text">A film goes on without a question when you leave Wi-Fi. When off, the app asks for each stream.</string>
     <string name="trackers_title">Extra trackers</string>

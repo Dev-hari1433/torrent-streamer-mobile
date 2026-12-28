@@ -20,6 +20,7 @@ object GoBinding : GoEngine.Factory {
             go.selectFile(session, index, policy)
         override fun setNetwork(network: String) = go.setNetwork(network)
         override fun setUploadLimit(bytesPerSec: Long) = go.setUploadLimit(bytesPerSec)
+        override fun setFastSeek(on: Boolean) = go.setFastSeek(on)
         override fun setMemoryPressure(level: Int) = go.setMemoryPressure(level)
         override fun close(timeoutMs: Int) = go.close(timeoutMs)
     }

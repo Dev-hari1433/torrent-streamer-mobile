@@ -75,6 +75,10 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
 
     private val recovery = RecoveryPolicy()
     private val hangs = HangDetector()
+    private val seeks = SeekTimer()
+
+    /** The current film has played, so its file is not broken. */
+    private var worked = false
     private val handler = Handler(Looper.getMainLooper())
     private val hangCheck = object : Runnable {
         override fun run() {
@@ -119,6 +123,8 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
             .build()
         subtitleDelayMs.value = 0
         recovery.reset()
+        seeks.finish(0)
+        worked = false
         exo.setMediaItem(item, positionMs)
         exo.prepare()
     }
@@ -127,6 +133,13 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
         exo.playWhenReady = false
         exo.stop()
         exo.clearMediaItems()
+    }
+
+    override fun reload() {
+        if (exo.playbackState != Player.STATE_BUFFERING && exo.playbackState != Player.STATE_READY) return
+        // A seek would go on with what is buffered.
+        exo.stop()
+        exo.prepare()
     }
 
     fun release() {
@@ -139,7 +152,19 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
         listener?.onPlayWhenReadyChanged(playWhenReady)
     }
 
+    override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK) seeks.start(SystemClock.elapsedRealtime())
+    }
+
+    private fun seekFinished() {
+        seeks.finish(SystemClock.elapsedRealtime())?.let { listener?.onSeekFinished(it) }
+    }
+
     override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_READY) {
+            worked = true
+            seekFinished()
+        }
         handler.removeCallbacks(hangCheck)
         if (playbackState == Player.STATE_BUFFERING) handler.postDelayed(hangCheck, HANG_CHECK_MS)
         if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_READY) {
@@ -161,7 +186,10 @@ class ExoStreamPlayer(context: Context, isStreaming: () -> Boolean) : StreamPlay
         val format = (error as? ExoPlaybackException)?.rendererFormat
         val sound = MimeTypes.isAudio(format?.sampleMimeType) || error.errorCode in SOUND_OUTPUT_ERRORS
         val taken = error.errorCode == PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED
-        recover(sound, lasting = error.errorCode in LASTING_ERRORS, taken) { report(error, format) }
+        // After a jump the player may get data before it has been checked.
+        val corrupt = worked && error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+        val lasting = error.errorCode in LASTING_ERRORS && !corrupt
+        recover(sound, lasting, taken || corrupt) { report(error, format) }
     }
 
     private fun recover(sound: Boolean, lasting: Boolean, taken: Boolean = false, giveUp: () -> Unit) {
@@ -218,9 +246,8 @@ const val EXTERNAL_SUBTITLE = "external-"
  * short stall of the engine, but it is memory of the app itself, so small phones get less.
  */
 internal fun playerBufferBytes(totalMemory: Long): Int = when {
-    // A phone sold with 8 GB reports about 7.3 GB, and one with 6 GB about 5.5 GB.
-    totalMemory >= 7_000_000_000 -> 64 shl 20
-    totalMemory >= 5_000_000_000 -> 48 shl 20
+    // A phone sold with 6 GB reports about 5.5 GB.
+    totalMemory >= 5_000_000_000 -> 64 shl 20
     else -> 32 shl 20
 }
 
@@ -229,8 +256,9 @@ private fun loadControl(totalMemory: Long) = DefaultLoadControl.Builder()
     .setBufferDurationsMs(
         /* minBufferMs = */ 15_000,
         /* maxBufferMs = */ 50_000,
-        /* bufferForPlaybackMs = */ 2_000,
-        /* bufferForPlaybackAfterRebufferMs = */ 4_000,
+        // The engine has a far larger buffer behind this one, so the film can start with little.
+        /* bufferForPlaybackMs = */ 1_000,
+        /* bufferForPlaybackAfterRebufferMs = */ 1_500,
     )
     // 4K at 80 Mbit/s fills this in five seconds. The limit wins over the times above.
     .setTargetBufferBytes(playerBufferBytes(totalMemory))

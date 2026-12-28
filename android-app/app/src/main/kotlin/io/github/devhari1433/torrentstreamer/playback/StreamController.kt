@@ -91,6 +91,7 @@ class StreamController(
         scope.launch {
             settings.map { it.uploadBytesPerSec }.distinctUntilChanged().collect(engine::setUploadLimit)
         }
+        scope.launch { settings.map { it.fastSeek }.distinctUntilChanged().collect(engine::setFastSeek) }
         scope.launch { engine.state.collect(::onEngineState) }
         scope.launch { engine.telemetry.collect(::onTelemetry) }
         scope.launch {
@@ -182,7 +183,7 @@ class StreamController(
         stream = null
         slowSinceMs = null
         startAt = file.index to positionMs
-        _state.update { it.copy(stage = Stage.Playing(file), notice = null) }
+        _state.update { it.copy(stage = Stage.Playing(file), notice = null, lastSeekMs = null) }
         updatePauseTimer()
         guard {
             val info = selectWithRetry(file.index, mode)
@@ -230,7 +231,7 @@ class StreamController(
         stream = null
         player.clear()
         _telemetry.value = null
-        _state.update { it.copy(stage = stage, metadata = null, notice = null) }
+        _state.update { it.copy(stage = stage, metadata = null, notice = null, lastSeekMs = null) }
     }
 
     // Reports from the engine
@@ -239,6 +240,8 @@ class StreamController(
         when (event) {
             is EngineEvent.Metadata -> onMetadata(event)
             is EngineEvent.Failure -> fail(FailureReason.of(event.code))
+            // The player got data that turned out to be wrong. The engine fetches it from others.
+            is EngineEvent.Notice if event.code == BAD_DATA -> if (playing?.started == true) player.reload()
             is EngineEvent.Notice -> Notice.entries.find { it.name == event.code }?.let(::show)
         }
     }
@@ -317,6 +320,10 @@ class StreamController(
         updatePauseTimer()
     }
 
+    override fun onSeekFinished(ms: Long) {
+        if (playing?.started == true) _state.update { it.copy(lastSeekMs = ms) }
+    }
+
     override fun onUnsupportedAudio() = show(Notice.UNSUPPORTED_AUDIO)
 
     override fun onFailed(reason: FailureReason, codec: String?) = fail(reason, codec)
@@ -355,6 +362,7 @@ class StreamController(
     }
 
     private companion object {
+        const val BAD_DATA = "BAD_DATA"
         val MEMORY_POLL = 5.seconds
         val PAUSE_LIMIT = 10.minutes
         val START_LIMIT = 30.minutes

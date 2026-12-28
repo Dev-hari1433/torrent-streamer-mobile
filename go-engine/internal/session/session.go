@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -19,7 +20,7 @@ import (
 const (
 	defaultMetaTimeout = 60 * time.Second
 	stopLimit          = 3 * time.Second
-	boostedPeers       = 200
+	boostedPeers       = 250
 
 	// Many addresses from trackers and the DHT never answer. Trying many at once, and giving
 	// up on each soon, finds the peers that do within seconds.
@@ -35,6 +36,8 @@ type Config struct {
 	Trackers          []string // used in addition to the torrent's own, unless it is private
 	DHT, PEX, LSD     bool
 	UTP               bool
+	Transport         Transport // empty means automatic
+	FastSeek          bool      // the initial value for SetFastSeek
 	Upload            *rate.Limiter
 	MaxPeers          int
 	TelemetryInterval time.Duration
@@ -70,6 +73,9 @@ type Session struct {
 	owed   owed
 	client *torrent.Client
 	t      *torrent.Torrent
+
+	fastSeek  atomic.Bool
+	transport transport
 
 	ops sync.Mutex // serialises SelectFile, network and memory changes, and teardown
 
@@ -113,6 +119,8 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	s.state = machine{state: Idle, changed: func(from, to State, reason string) {
 		cfg.Emit("STATE", map[string]any{"from": from, "to": to, "reason": reason})
 	}}
+	s.fastSeek.Store(cfg.FastSeek)
+	s.transport.mode = cfg.Transport
 	s.infohash = spec.InfoHash.HexString()
 	if spec.InfoHash.IsZero() {
 		s.infohash = spec.InfoHashV2.Value.HexString()
@@ -155,7 +163,7 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 		s.cancel()
 		return nil, Errorf(Internal, "starting client: %v", err)
 	}
-	bindDialers(s.ctx, client)
+	bindDialers(s.ctx, client, &s.transport)
 	s.client = client
 
 	spec.Trackers = s.own
@@ -284,6 +292,10 @@ func (s *Session) peerLimit() int {
 	}
 	return n
 }
+
+// SetFastSeek chooses whether the player gets bytes before their piece has passed its hash check,
+// except at the start. It applies at once.
+func (s *Session) SetFastSeek(on bool) { s.fastSeek.Store(on) }
 
 // SetNetwork applies a new default network.
 func (s *Session) SetNetwork(n Network) {

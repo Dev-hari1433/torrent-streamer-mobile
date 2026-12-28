@@ -98,7 +98,7 @@ class PlayerGesturesTest {
     @Test
     fun `phones with more memory get a larger buffer`() {
         val sizes = listOf(3_700_000_000, 5_500_000_000, 7_300_000_000, 15_000_000_000).map { playerBufferBytes(it) shr 20 }
-        assertEquals(listOf(32, 48, 64, 64), sizes)
+        assertEquals(listOf(32, 64, 64, 64), sizes)
         assertTrue(sizes == sizes.sorted())
     }
 }

@@ -23,7 +23,8 @@ const (
 	// singlePieceStart is the piece length from which one piece is enough to start.
 	singlePieceStart = 32 << 20
 	stallAfter       = 2 * time.Second
-	readRetryDelay   = 50 * time.Millisecond
+	// seekGoal is how much the player needs after a jump to go on, for the progress shown.
+	seekGoal = 2 << 20
 )
 
 // Subtitle is an external subtitle in StreamInfo.
@@ -62,7 +63,12 @@ type stream struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	started   atomic.Bool   // the start is over
+	focused   atomic.Bool   // the library favours the piece at pos
 	readerGen atomic.Uint64 // the newest video request
+	openedAt  atomic.Int64  // where that began
+	seekFrom  atomic.Int64  // when the jump that is under way began, or 0
+	lastSeek  atomic.Int64  // how long the last one took
 	pos       atomic.Int64  // next byte of the file to send
 	waiting   atomic.Bool   // the newest request is blocked on data
 	lastSent  atomic.Int64  // unix nanoseconds
@@ -75,8 +81,17 @@ type stream struct {
 
 type libraryPieces struct{ t *torrent.Torrent }
 
-func (l libraryPieces) SetPriority(i int, p types.PiecePriority) { l.t.Piece(i).SetPriority(p) }
-func (l libraryPieces) Refresh(i int)                            { l.t.Piece(i).UpdateCompletion() }
+func (l libraryPieces) SetPriority(i int, p types.PiecePriority) {
+	if p == types.PiecePriorityNone {
+		l.t.DropPiece(i)
+		return
+	}
+	l.t.Piece(i).SetPriority(p)
+}
+func (l libraryPieces) Refresh(i int) { l.t.Piece(i).UpdateCompletion() }
+func (l libraryPieces) Forget(i int)  { l.t.ForgetPiece(i) }
+func (l libraryPieces) Hold()         { l.t.HoldRequests() }
+func (l libraryPieces) Release()      { l.t.ReleaseRequests() }
 
 // SelectFile starts streaming a file, replacing the current stream if there is one.
 func (s *Session) SelectFile(index int, mem ringstore.Memory, freeDisk int64) (*StreamInfo, error) {
@@ -165,6 +180,7 @@ func (st *stream) close(ctx context.Context) {
 		st.s.cfg.Logger.Warn("server did not close in time")
 	}
 	st.wg.Wait()
+	st.s.t.ClearFocus()
 	for i := range st.s.t.NumPieces() {
 		if p := st.s.t.Piece(i); p.State().Priority != types.PiecePriorityNone {
 			p.SetPriority(types.PiecePriorityNone)
@@ -181,14 +197,74 @@ func (st *stream) applyPressure(level int) {
 	default:
 		st.sched.LimitTrailing(st.plan.Trailing)
 	}
-	if level >= 3 && st.s.store.Usage().Slots > ringstore.MinSlots {
-		st.sched.Shrink(ringstore.MinSlots)
+	if level < 2 {
+		return
+	}
+	if n := st.plan.SlotsUnder(level >= 3); st.s.store.Usage().Slots > n {
+		st.sched.Shrink(n)
 		st.s.cfg.Emit("NOTICE", map[string]any{"code": "RING_SHRUNK"})
 	}
 }
 
 func (st *stream) pieceAt(off int64) int {
-	return int((st.file.Offset() + off) / st.plan.PieceLength)
+	p, _ := st.locate(off)
+	return p
+}
+
+// locate returns the piece that holds a byte of the file, and the byte's place in it.
+func (st *stream) locate(off int64) (piece int, in int64) {
+	abs := st.file.Offset() + off
+	return int(abs / st.plan.PieceLength), abs % st.plan.PieceLength
+}
+
+// unverified reports whether the player gets bytes before their piece has passed its check. The
+// start always waits for the check, so that the player reads the film's structure from good data.
+func (st *stream) unverified() bool { return st.started.Load() && st.s.fastSeek.Load() }
+
+func (st *stream) readable(off int64) bool {
+	p, in := st.locate(off)
+	return st.s.store.Readable(p, in, st.unverified())
+}
+
+// refocus points the library at the byte that the player needs next, for as long as its piece is
+// not complete.
+func (st *stream) refocus() {
+	if st.ctx.Err() != nil {
+		return
+	}
+	off := st.pos.Load()
+	switch {
+	case off < st.file.Length() && !st.s.store.Verified(st.pieceAt(off)):
+		st.focused.Store(true)
+		st.s.t.SetFocus(st.file.Offset()+off, st.unverified())
+	case st.focused.Swap(false):
+		st.s.t.ClearFocus()
+	}
+}
+
+// seekPct is how much of what the player needs next is here.
+func (st *stream) seekPct() int {
+	from, pos := st.openedAt.Load(), st.pos.Load()
+	if pos >= from+seekGoal || pos < from {
+		from = pos
+	}
+	have, need := int64(0), min(seekGoal, st.file.Length()-from)
+	if p, _ := st.locate(from); !st.unverified() {
+		if st.s.store.Verified(p) || need <= 0 {
+			return 100
+		}
+		return int(min(99, 100*st.s.store.Arrived(p, 0, st.plan.PieceLength)/st.plan.PieceLength))
+	}
+	if need <= 0 {
+		return 100
+	}
+	for off := from; off < from+need; {
+		p, in := st.locate(off)
+		n := min(from+need-off, st.plan.PieceLength-in)
+		have += st.s.store.Arrived(p, in, n)
+		off += n
+	}
+	return int(100 * have / need)
 }
 
 // startPieces is how many verified pieces end prebuffering.
@@ -204,9 +280,14 @@ func (st *stream) onUpdate(u scheduler.Update) {
 	st.mu.Lock()
 	st.update = u
 	st.mu.Unlock()
+	if st.s.store.TakeCorrupt() > 0 {
+		// The player holds wrong bytes. The app makes it read them again.
+		st.s.cfg.Emit("NOTICE", map[string]any{"code": "BAD_DATA"})
+	}
 	switch st.s.State() {
 	case Prebuffering:
 		if u.Verified >= st.startPieces(u.Piece) && st.s.state.to(Streaming, "PLAYHEAD_READY") {
+			st.started.Store(true)
 			st.subs.streamingStarted()
 		}
 	case Seeking:
@@ -223,29 +304,27 @@ func (st *stream) lastUpdate() scheduler.Update {
 	return st.update
 }
 
-// videoReader feeds one HTTP request. S9: it has its own library reader.
+// videoReader feeds one HTTP request, straight from the ring.
 type videoReader struct {
 	st   *stream
 	ctx  context.Context
-	r    torrent.Reader
 	gen  uint64
 	pos  int64
 	sent int64
 }
 
 func (st *stream) openVideo(ctx context.Context, off int64) (io.ReadCloser, error) {
-	r := st.file.NewReader()
-	r.SetContext(ctx)
-	r.SetReadahead(1)
-	if _, err := r.Seek(off, io.SeekStart); err != nil {
-		r.Close()
-		return nil, err
+	v := &videoReader{st: st, ctx: ctx, gen: st.readerGen.Add(1), pos: off}
+	st.openedAt.Store(off)
+	st.pos.Store(off)
+	if !st.readable(off) {
+		st.refocus() // Before the window moves, so that its requests go to the right peers.
+		if st.s.state.to(Seeking, "RANGE_OUTSIDE_RING") || st.s.State() == Seeking {
+			st.seekFrom.Store(time.Now().UnixNano())
+			st.sched.Wake() // The piece may have been verified in between.
+		}
 	}
-	v := &videoReader{st: st, ctx: ctx, r: r, gen: st.readerGen.Add(1), pos: off}
 	v.report()
-	if !st.s.store.Verified(st.pieceAt(off)) && st.s.state.to(Seeking, "RANGE_OUTSIDE_RING") {
-		st.sched.Wake() // The piece may have been verified in between.
-	}
 	return v, nil
 }
 
@@ -265,8 +344,14 @@ func (v *videoReader) Read(b []byte) (int, error) {
 		st.waitFrom.Store(time.Now().UnixNano())
 		st.waiting.Store(true)
 	}
+	if v.pos >= st.file.Length() {
+		return 0, io.EOF
+	}
+	p, in := st.locate(v.pos)
+	b = b[:min(int64(len(b)), st.plan.PieceLength-in, st.file.Length()-v.pos)]
 	for {
-		n, err := v.r.Read(b)
+		arrival := st.s.store.Arrival()
+		n, err := st.s.store.Read(p, b, in, st.unverified())
 		if n > 0 {
 			v.pos += int64(n)
 			v.sent += int64(n)
@@ -274,6 +359,12 @@ func (v *videoReader) Read(b []byte) (int, error) {
 				now := time.Now().UnixNano()
 				st.waiting.Store(false)
 				st.lastSent.Store(now)
+				if from := st.seekFrom.Swap(0); from != 0 {
+					st.lastSeek.Store(now - from)
+				}
+				if st.s.State() == Seeking {
+					st.s.state.to(Streaming, "SEEK_READY")
+				}
 				if w := now - st.waitFrom.Load(); w > st.maxWait.Load() {
 					st.maxWait.Store(w)
 				}
@@ -283,23 +374,15 @@ func (v *videoReader) Read(b []byte) (int, error) {
 			}
 			return n, nil
 		}
-		if v.ctx.Err() != nil {
-			return 0, v.ctx.Err()
-		}
-		if err == io.EOF {
+		if err != nil {
+			st.s.cfg.Logger.Warn("ring not readable", "err", err)
 			return 0, err
 		}
-		// Downloading is paused, or the piece was evicted between check and read. Both
-		// pass; the request lives until the player or the session ends it.
+		// The request lives until the player or the session ends it.
 		select {
 		case <-v.ctx.Done():
 			return 0, v.ctx.Err()
-		case <-st.s.downloadsAllowed():
-		}
-		select {
-		case <-v.ctx.Done():
-			return 0, v.ctx.Err()
-		case <-time.After(readRetryDelay):
+		case <-arrival:
 		}
 	}
 }
@@ -317,5 +400,5 @@ func (v *videoReader) Close() error {
 	if v.newest() {
 		v.st.waiting.Store(false)
 	}
-	return v.r.Close()
+	return nil
 }

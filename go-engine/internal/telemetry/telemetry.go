@@ -27,7 +27,10 @@ type Sample struct {
 	PeersUTP         int      `json:"peersUtp"`
 	PeersActive      int      `json:"peersActive"` // we await data from them
 	PeersChoked      int      `json:"peersChoked"` // they refuse us data
+	PeersFast        int      `json:"peersFast"`   // the fastest, which get the piece that the player waits for
 	PrebufferPct     int      `json:"prebufferPct"`
+	SeekPct          int      `json:"seekPct"`    // of what the player needs next
+	LastSeekMs       int64    `json:"lastSeekMs"` // from the last jump outside the ring to its first byte
 	CacheUsedMB      float64  `json:"cacheUsedMB"`
 	CacheCapMB       float64  `json:"cacheCapMB"`
 	BufferedAheadMB  float64  `json:"bufferedAheadMB"`

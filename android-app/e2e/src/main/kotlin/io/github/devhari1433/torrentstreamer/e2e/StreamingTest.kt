@@ -141,6 +141,8 @@ class StreamingTest {
         onControls { device.findObject(By.res("swarm"))?.click() }
         find(By.text("Video needs"))
         find(By.text("RAM"))
+        find(By.text("Active fast peers"))
+        assertTrue("the jumps were not timed", !device.hasObject(By.text("None yet")))
         shot("stats")
         // For the log, to judge the numbers over time.
         repeat(5) {

@@ -233,7 +233,16 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, f File) {
 }
 
 // onlyWriter hides ReadFrom, which would replace the copy buffer.
-type onlyWriter struct{ io.Writer }
+type onlyWriter struct{ w http.ResponseWriter }
+
+func (o onlyWriter) Write(b []byte) (int, error) {
+	n, err := o.w.Write(b)
+	if err == nil && len(b) < copyBufferSize {
+		// There is no more for now, and the player may wait for the last of these bytes.
+		err = http.NewResponseController(o.w).Flush()
+	}
+	return n, err
+}
 
 // ContentType maps a file name to the type sent to the player.
 func ContentType(name string) string {

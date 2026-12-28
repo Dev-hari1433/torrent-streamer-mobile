@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -148,7 +149,7 @@ fun PlayerScreen(
         },
     ) {
         val picture = Picture(aspect, zoom)
-        Video(player, picture, subtitleScale, keepScreenOn = if (stage.started) playing else state.waiting == Waiting.NONE)
+        Video(player, picture, subtitleScale, keepScreenOn = if (stage.started) playing else state.waiting == Waiting.NONE, keepPicture = stage.started)
         when {
             pip.active -> if (!stage.started || ui.buffering) {
                 Box(Modifier.fillMaxSize(), Alignment.Center) { BufferRing(telemetry, small = true) }
@@ -166,7 +167,7 @@ fun PlayerScreen(
                             onClick { controls = true; true }
                         },
                 )
-                if (ui.buffering) Rebuffering(state, telemetry, controller::allowMobileData, Modifier.align(Alignment.Center))
+                if (ui.buffering) WaitingFor(ui, state, telemetry, controller::allowMobileData, aboveBar = false)
                 AnimatedVisibility(controls, enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
                     LockedOverlay {
                         locked = false
@@ -185,8 +186,8 @@ fun PlayerScreen(
                     },
                     activity = activity,
                 )
-                if (ui.buffering && !stage.ended && !shownControls) {
-                    Rebuffering(state, telemetry, controller::allowMobileData, Modifier.align(Alignment.Center))
+                if (ui.buffering && !stage.ended && (ui.quietSeek(state) || !shownControls)) {
+                    WaitingFor(ui, state, telemetry, controller::allowMobileData, aboveBar = shownControls)
                 }
                 AnimatedVisibility(
                     // The new position and the pills need the space during a gesture.
@@ -224,8 +225,20 @@ fun PlayerScreen(
     }
     when (panel) {
         Panel.NONE -> Unit
-        Panel.STATS -> StatsSheet(telemetry) { panel = Panel.NONE }
+        Panel.STATS -> StatsSheet(telemetry, state.lastSeekMs) { panel = Panel.NONE }
         Panel.TRACKS -> TracksSheet(player, ui, service.subtitleDelayMs, subtitleScale, onSubtitleScale) { panel = Panel.NONE }
+    }
+}
+
+/** A jump that only has to wait for data, which leaves the picture and the buttons alone. */
+fun PlayerUi.quietSeek(state: StreamState) = seeking && state.waiting == Waiting.NONE
+
+@Composable
+private fun BoxScope.WaitingFor(ui: PlayerUi, state: StreamState, t: Telemetry?, onAllow: () -> Unit, aboveBar: Boolean) {
+    if (ui.quietSeek(state)) {
+        SeekingPill(t, Modifier.align(Alignment.BottomCenter).padding(bottom = if (aboveBar) 128.dp else 48.dp))
+    } else {
+        Rebuffering(state, t, onAllow, Modifier.align(Alignment.Center))
     }
 }
 
@@ -388,7 +401,9 @@ private fun FullScreen(landscape: Boolean) {
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun Video(player: Player, picture: Picture, subtitleScale: Float, keepScreenOn: Boolean) = AndroidView(
+private fun Video(
+    player: Player, picture: Picture, subtitleScale: Float, keepScreenOn: Boolean, keepPicture: Boolean,
+) = AndroidView(
     factory = { context ->
         PlayerView(context).apply {
             useController = false
@@ -398,6 +413,8 @@ private fun Video(player: Player, picture: Picture, subtitleScale: Float, keepSc
     },
     modifier = Modifier.fillMaxSize(),
     update = {
+        // The last picture stays while the player starts again, instead of a black screen.
+        it.setKeepContentOnPlayerReset(keepPicture)
         it.player = player
         it.resizeMode = picture.aspect.mode
         it.findViewById<ViewGroup>(androidx.media3.ui.R.id.exo_content_frame).run {

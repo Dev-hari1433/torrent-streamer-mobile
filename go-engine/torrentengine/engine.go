@@ -27,7 +27,7 @@ import (
 
 const (
 	contractVersion = 1
-	engineVersion   = "1.0.0"
+	engineVersion   = "1.1.0"
 
 	minUploadLimit = 16 << 10
 	// The library reserves a whole block at once, and peers may ask for up to 128 KiB.
@@ -55,6 +55,7 @@ type Engine struct {
 
 	mu       sync.Mutex // serialises opening, closing and device state changes
 	closed   bool
+	fastSeek bool
 	id       string
 	current  *session.Session
 	net      session.Network
@@ -70,6 +71,8 @@ type config struct {
 	EnablePex              bool     `json:"enablePex"`
 	EnableLsd              bool     `json:"enableLsd"`
 	EnableUtp              bool     `json:"enableUtp"`
+	Transport              string   `json:"transport"`
+	FastSeek               bool     `json:"fastSeek"`
 	UploadLimitBytesPerSec int64    `json:"uploadLimitBytesPerSec"`
 	MaxPeers               int      `json:"maxPeers"`
 	TelemetryIntervalMs    int      `json:"telemetryIntervalMs"`
@@ -79,6 +82,7 @@ type config struct {
 type memoryPolicy struct {
 	Mode              string `json:"mode"`
 	AvailMemBytes     int64  `json:"availMemBytes"`
+	TotalMemBytes     int64  `json:"totalMemBytes"`
 	LowMemory         bool   `json:"lowMemory"`
 	LowRAMDevice      bool   `json:"lowRamDevice"`
 	LastExitWasMemory bool   `json:"lastExitWasMemory"`
@@ -131,7 +135,8 @@ func CleanStaleCache(cacheDir string) (err error) {
 
 func parseConfig(raw string) (config, error) {
 	c := config{
-		EnableUtp: true, UploadLimitBytesPerSec: 4 << 20, MaxPeers: 160,
+		EnableUtp: true, Transport: string(session.TransportAuto), FastSeek: true,
+		UploadLimitBytesPerSec: 4 << 20, MaxPeers: 200,
 		TelemetryIntervalMs: 1000, LogLevel: "warn",
 	}
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
@@ -150,6 +155,11 @@ func parseConfig(raw string) (config, error) {
 		return c, fail(session.BadInput, "maxPeers must be 1 to 500")
 	case c.TelemetryIntervalMs < 100 || c.TelemetryIntervalMs > 60_000:
 		return c, fail(session.BadInput, "telemetryIntervalMs must be 100 to 60000")
+	}
+	switch session.Transport(c.Transport) {
+	case session.TransportAuto, session.TransportTCP, session.TransportUTP:
+	default:
+		return c, fail(session.BadInput, "transport %q", c.Transport)
 	}
 	return c, nil
 }
@@ -184,7 +194,7 @@ func NewEngine(configJSON string, listener EventListener) (e *Engine, err error)
 		return nil, fail(session.Busy, "an engine already exists")
 	}
 	return &Engine{
-		cfg: c, logger: logger, events: newDispatcher(listener),
+		cfg: c, logger: logger, events: newDispatcher(listener), fastSeek: c.FastSeek,
 		upload: rate.NewLimiter(uploadLimit(c.UploadLimitBytesPerSec), uploadBurst),
 	}, nil
 }
@@ -225,7 +235,7 @@ func (e *Engine) open(start func(session.Config, session.Network) (*session.Sess
 	s, err := start(session.Config{
 		CacheDir: e.cfg.CacheDir, ListenPort: e.cfg.ListenPort, Trackers: e.cfg.BundledTrackers,
 		DHT: e.cfg.EnableDht, PEX: e.cfg.EnablePex, LSD: e.cfg.EnableLsd, UTP: e.cfg.EnableUtp, Upload: e.upload,
-		MaxPeers:          e.cfg.MaxPeers,
+		MaxPeers: e.cfg.MaxPeers, Transport: session.Transport(e.cfg.Transport), FastSeek: e.fastSeek,
 		TelemetryInterval: time.Duration(e.cfg.TelemetryIntervalMs) * time.Millisecond,
 		Logger:            e.logger, Tune: tune, Emit: e.events.session(id),
 	}, e.net)
@@ -263,7 +273,7 @@ func parsePolicy(raw string) (mem ringstore.Memory, freeDisk int64, err error) {
 		return mem, 0, fail(session.BadInput, "policy: %v", err)
 	}
 	mem = ringstore.Memory{
-		AvailBytes: p.AvailMemBytes, LowMemory: p.LowMemory, LowRAMDevice: p.LowRAMDevice, LastExitWasMemory: p.LastExitWasMemory,
+		AvailBytes: p.AvailMemBytes, TotalBytes: p.TotalMemBytes, LowMemory: p.LowMemory, LowRAMDevice: p.LowRAMDevice, LastExitWasMemory: p.LastExitWasMemory,
 	}
 	switch p.Mode {
 	case "AUTO", "":
@@ -340,6 +350,18 @@ func (e *Engine) SetUploadLimit(bytesPerSec int64) (err error) {
 		return fail(session.BadInput, "upload limit below %d", minUploadLimit)
 	}
 	return e.device(func(*session.Session) { e.upload.SetLimit(uploadLimit(bytesPerSec)) })
+}
+
+// SetFastSeek chooses whether the player gets data before its hash check, except at the start. It
+// applies at once, also to the current stream.
+func (e *Engine) SetFastSeek(on bool) (err error) {
+	defer guard(&err)
+	return e.device(func(s *session.Session) {
+		e.fastSeek = on
+		if s != nil {
+			s.SetFastSeek(on)
+		}
+	})
 }
 
 // SetMemoryPressure applies level 0 (normal) to 3 (critical).

@@ -8,13 +8,14 @@ package torrent
 // each connection keeps pipelineTime worth of requests outstanding at the speed it has shown.
 
 import (
+	"slices"
 	"time"
 )
 
 const (
 	// How much data to keep requested, as time at the connection's measured speed. It must exceed
 	// the round trip time, or the connection can't speed up.
-	pipelineTime = 400 * time.Millisecond
+	pipelineTime = 250 * time.Millisecond
 	// A new connection's requests, before its speed is known.
 	initialPipeline = 16
 	minPipeline     = 4
@@ -46,6 +47,11 @@ type pipeline struct {
 	starved bool
 	// The last update found fewer requests than wanted.
 	dry bool
+
+	// When requests were sent after a time without any.
+	busySince time.Time
+	// It owes us blocks and doesn't send them. See PeerConn.responsive.
+	silent bool
 }
 
 func (me *pipeline) sent(now time.Time, outstanding int) {
@@ -53,6 +59,7 @@ func (me *pipeline) sent(now time.Time, outstanding int) {
 		return
 	}
 	me.starved = true
+	me.busySince = now
 	if now.Sub(me.periodStart) >= speedPeriod {
 		me.periodStart, me.periodBytes = now, 0
 	}
@@ -63,6 +70,7 @@ func (me *pipeline) received(now time.Time, bytes int, latency time.Duration, ou
 		me.latency = max(latency, time.Microsecond)
 	}
 	me.lastBlock = now
+	me.silent = false
 	me.periodBytes += int64(bytes)
 	elapsed := now.Sub(me.periodStart)
 	if elapsed < speedPeriod {
@@ -80,6 +88,9 @@ func (me *pipeline) received(now time.Time, bytes int, latency time.Duration, ou
 
 // The number of requests to keep outstanding.
 func (me *pipeline) window(chunkSize int) maxRequests {
+	if me.silent {
+		return minPipeline
+	}
 	if me.speed == 0 {
 		return initialPipeline
 	}
@@ -97,7 +108,13 @@ func (me *pipeline) delay(outstanding, chunkSize int) time.Duration {
 
 // Everything the peer still has to answer.
 func (p *PeerConn) numPending() maxRequests {
-	return p.wireState.NumRequests() + p.wireState.NumCancelled()
+	n := p.wireState.NumRequests() + p.wireState.NumCancelled()
+	if p.t.focus.on {
+		// After a jump the answers to the cancels take a round trip, and the new requests can't
+		// wait for them. Peers allow for more requests than we usually make.
+		n = max(p.wireState.NumRequests(), n-max(0, p.PeerMaxRequests-p.nominalMaxRequests()))
+	}
+	return n
 }
 
 func (p *PeerConn) expectedDelay() time.Duration {
@@ -107,7 +124,7 @@ func (p *PeerConn) expectedDelay() time.Duration {
 // The speed below which a connection only gets pieces that aren't needed soon.
 func (t *Torrent) slowSpeed() (ret float64) {
 	for c := range t.conns {
-		if !c.wireState.PeerChoking() {
+		if !c.wireState.PeerChoking() && !c.pipeline.silent {
 			ret = max(ret, c.pipeline.speed/slowFactor)
 		}
 	}
@@ -116,12 +133,17 @@ func (t *Torrent) slowSpeed() (ret float64) {
 
 // Whether a piece that is needed soon should be left to faster connections.
 func (p *PeerConn) leaveToFaster(piece pieceIndex, slowSpeed float64) bool {
-	if p.pipeline.speed >= slowSpeed {
+	now := time.Now()
+	if p.t.inFocus(piece) {
+		if lane := p.t.fastLane(now); len(lane) > 0 {
+			return !slices.Contains(lane, p)
+		}
+	}
+	if p.pipeline.speed >= slowSpeed && !p.pipeline.silent {
 		return false
 	}
-	now := time.Now()
 	for c := range p.t.conns {
-		if c.pipeline.speed >= slowSpeed && !c.wireState.PeerChoking() && c.peerHasPiece(piece) && !c.refuses(piece, now) {
+		if c.pipeline.speed >= slowSpeed && !c.pipeline.silent && !c.wireState.PeerChoking() && c.peerHasPiece(piece) && !c.refuses(piece, now) {
 			return true
 		}
 	}
@@ -165,7 +187,12 @@ func (p *PeerConn) wantsRefill() bool {
 func (t *Torrent) HurryRequests() {
 	t.lockDomain()
 	defer t.unlockDomain()
+	now := time.Now()
 	for c := range t.conns {
+		c.responsive(now)
+		if t.focus.on && now.Sub(c.lastRequestUpdate) < dryPeriod && !slices.Contains(t.focus.lane, c) {
+			continue // This runs often while a reader waits, which concerns only the fastest.
+		}
 		fresh := c.wireState.NumRequests() == 0 && time.Since(c.lastRequestUpdate) >= time.Second
 		if (c.pipeline.speed > 0 || fresh) && !c.wireState.PeerChoking() && c.isLowOnRequests() {
 			c.onNeedUpdateRequests(peerUpdateRequestsHurryReason)
@@ -181,6 +208,10 @@ type Transfer struct {
 	Choked bool
 	// Bytes per second, or zero if unknown.
 	Speed float64
+	// The shortest time between a request and its block, or zero if unknown.
+	Latency time.Duration
+	// One of the fastest, which get the piece that a reader waits for.
+	Fast bool
 }
 
 // Transfers returns the state of every connection.
@@ -188,11 +219,19 @@ func (t *Torrent) Transfers() map[*PeerConn]Transfer {
 	t.rLockDomain()
 	defer t.rUnlockDomain()
 	ret := make(map[*PeerConn]Transfer, len(t.conns))
+	fastest := 0.0
+	for c := range t.conns {
+		if !c.pipeline.silent && !c.wireState.PeerChoking() {
+			fastest = max(fastest, c.pipeline.speed)
+		}
+	}
 	for c := range t.conns {
 		ret[c] = Transfer{
 			Outstanding: c.wireState.NumRequests(),
 			Choked:      c.wireState.Interested() && c.wireState.PeerChoking(),
 			Speed:       c.pipeline.speed,
+			Latency:     c.pipeline.latency,
+			Fast:        fastest > 0 && c.pipeline.speed*4 >= fastest && !c.pipeline.silent && !c.wireState.PeerChoking(),
 		}
 	}
 	return ret

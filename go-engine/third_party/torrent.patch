@@ -1,6 +1,376 @@
+diff -ruN a/fastlane.go b/fastlane.go
+--- a/fastlane.go	1970-01-01 00:00:00.000000000 +0000
++++ b/fastlane.go	2026-12-28 16:02:18.080587674 +0000
+@@ -0,0 +1,357 @@
++package torrent
++
++// Not part of the upstream library. See ../torrent.patch and PATCHES.md.
++//
++// After a jump, a stream waits for one block. Upstream spreads the piece with that block over all
++// connections, keeps asking for the pieces of the old position, and asks for a block again only
++// once somebody else gives it up. This file adds a focus: the piece that the reader waits for goes
++// to the fastest connections only, from the reader's block onwards, and blocks that are late are
++// requested from several connections at once.
++
++import (
++	"cmp"
++	"slices"
++	"time"
++
++	g "github.com/anacrolix/generics"
++)
++
++const (
++	// The lane is the fastest connections that together have this share of the speed of all.
++	laneShare = 0.75
++	minLane   = 4
++	// How long to keep a lane before looking at the speeds again.
++	laneTime = 50 * time.Millisecond
++	// A connection that owes us blocks and sent nothing for this long, on top of its latency, is
++	// not fast any more, whatever it did before.
++	silence = 500 * time.Millisecond
++
++	// The blocks that the reader needs first. The fastest connections share them in turns, so that
++	// they arrive at the speed of all of those together.
++	urgentBlocks = 256
++	turnBlocks   = 8
++
++	// Blocks that take longer than this may be requested from another connection as well.
++	copyAfter = 400 * time.Millisecond
++	// So many connections at most have a request for the same block, and only this many of the
++	// fastest make such requests.
++	maxCopies   = 3
++	copyingLane = 5
++	// Copies must save at least this much time, or they are only a waste.
++	copyGain = 20 * time.Millisecond
++
++	peerUpdateRequestsFocusReason updateRequestReason = "Torrent focus"
++)
++
++type focus struct {
++	on    bool
++	piece pieceIndex
++	first RequestIndex
++	// Where the last jump led.
++	jump RequestIndex
++	// The reader soon needs the next piece too.
++	next bool
++	// The reader takes blocks before their piece is checked, so blocks before first can wait.
++	unverified bool
++
++	lane      []*PeerConn // The fastest first.
++	lanePiece pieceIndex
++	laneAt    time.Time
++}
++
++// SetFocus names the byte that a reader waits for. unverified means that the reader does not wait
++// for the whole piece.
++func (t *Torrent) SetFocus(offset int64, unverified bool) {
++	t.lockDomain()
++	defer t.unlockDomain()
++	if t.closed.IsSet() || !t.haveInfo() {
++		return
++	}
++	req, ok := t.offsetRequest(offset)
++	if !ok {
++		return
++	}
++	piece := pieceIndex(req.Index)
++	first := t.requestIndexFromRequest(req)
++	inPiece := first - t.pieceRequestIndexBegin(piece)
++	f := &t.focus
++	if !f.on && f.piece+1 != piece || f.on && (first < f.first || first >= f.first+2*urgentBlocks) {
++		f.jump = first
++	}
++	f.on, f.piece, f.first, f.unverified = true, piece, first, unverified
++	f.next = piece+1 < t.numPieces() && inPiece*4 >= t.pieceNumChunks(piece)*3
++}
++
++// ClearFocus ends what SetFocus began.
++func (t *Torrent) ClearFocus() {
++	t.lockDomain()
++	defer t.unlockDomain()
++	t.focus.on = false
++	t.focus.lane = nil
++}
++
++// HoldRequests keeps connections from making requests until ReleaseRequests, so that a change of
++// many priorities has its effect at once. Otherwise room that is made by giving up one old piece
++// would go to the next old piece.
++func (t *Torrent) HoldRequests() {
++	t.lockDomain()
++	defer t.unlockDomain()
++	t.holdRequests = true
++}
++
++func (t *Torrent) ReleaseRequests() {
++	t.lockDomain()
++	defer t.unlockDomain()
++	t.holdRequests = false
++	if t.closed.IsSet() {
++		return
++	}
++	for c := range t.conns {
++		c.needRequestUpdate = ""
++		if c.wireState.Interested() && !c.isLowOnRequests() {
++			continue // It has no room for more.
++		}
++		c.onNeedUpdateRequests(peerUpdateRequestsFocusReason)
++	}
++}
++
++// DropPiece takes the priority of a piece away and cancels every request for it. Upstream lets
++// such requests run, so peers go on sending what nobody wants.
++func (t *Torrent) DropPiece(piece int) {
++	t.Piece(piece).SetPriority(PiecePriorityNone)
++	t.lockDomain()
++	defer t.unlockDomain()
++	if !t.closed.IsSet() && t.piece(piece).purePriority() == PiecePriorityNone {
++		t.cancelRequestsForPiece(piece)
++	}
++}
++
++// Whether the connection answers. One that went silent has to deliver a block to count again.
++func (p *PeerConn) responsive(now time.Time) bool {
++	pl := &p.pipeline
++	if !pl.silent && p.wireState.NumRequests() > 0 {
++		since := pl.busySince
++		if pl.lastBlock.After(since) {
++			since = pl.lastBlock
++		}
++		pl.silent = now.Sub(since) > pl.latency+silence
++	}
++	return !pl.silent
++}
++
++// The connections that may ask for the piece in focus. It is empty if none has shown its speed.
++func (t *Torrent) fastLane(now time.Time) []*PeerConn {
++	f := &t.focus
++	if f.lanePiece == f.piece && now.Sub(f.laneAt) < laneTime {
++		return f.lane
++	}
++	f.laneAt, f.lanePiece = now, f.piece
++	all := make([]*PeerConn, 0, len(t.conns))
++	total := 0.0
++	for c := range t.conns {
++		if c.pipeline.speed > 0 && !c.closed.IsSet() && !c.wireState.PeerChoking() && c.peerHasPiece(f.piece) &&
++			!c.refuses(f.piece, now) && c.responsive(now) {
++			all = append(all, c)
++			total += c.pipeline.speed
++		}
++	}
++	slices.SortFunc(all, func(a, b *PeerConn) int { return cmp.Compare(b.pipeline.speed, a.pipeline.speed) })
++	sum := 0.0
++	for i, c := range all {
++		if i >= minLane && sum >= laneShare*total {
++			all = all[:i]
++			break
++		}
++		sum += c.pipeline.speed
++	}
++	f.lane = all
++	return all
++}
++
++func (t *Torrent) inFocus(piece pieceIndex) bool {
++	f := &t.focus
++	return f.on && (piece == f.piece || f.next && piece == f.piece+1)
++}
++
++// The first blocks after a jump. All of the fastest get asked for them.
++func (f *focus) afterJump(r RequestIndex) bool {
++	return r >= f.jump && r < f.jump+turnBlocks
++}
++
++// Whether another copy of a request for the piece in focus would bring the block sooner.
++func (p *PeerConn) canCopy(r RequestIndex, now time.Time) bool {
++	t := p.t
++	copies := t.requestCopies[r]
++	if len(copies)+1 >= maxCopies || p.requestIndexes().Requests.Contains(r) {
++		return false
++	}
++	if i := slices.Index(t.fastLane(now), p); i < 0 || i >= copyingLane {
++		return false
++	}
++	if t.focus.afterJump(r) {
++		// Nobody knows how much of the old position is still on its way from each connection.
++		return true
++	}
++	state := t.requestState[r]
++	when, due := state.when, state.due
++	for _, c := range copies {
++		if c.when.After(when) {
++			when = c.when
++		}
++		if c.due.Before(due) {
++			due = c.due
++		}
++	}
++	old := now.Sub(when) >= copyAfter
++	if !old {
++		// The last quarter of a piece may not wait for its slowest request.
++		piece := t.focus.piece
++		if t.piece(piece).numDirtyChunks()*4 < t.pieceNumChunks(piece)*3 {
++			return false
++		}
++	}
++	left := due.Sub(now)
++	return left < 0 && old || p.expectedDelay()+copyGain < left
++}
++
++// The blocks to request from the connection, out of the missing ones of the piece in focus, which
++// come in the order of the file. later is what can wait until the next piece has been requested.
++func (p *PeerConn) focusOrder(missing []RequestIndex, now time.Time) (soon, later []RequestIndex) {
++	t := p.t
++	f := &t.focus
++	var head, late, turn, rest, urgent, copies []RequestIndex
++	lane := t.fastLane(now)
++	rank := slices.Index(lane, p)
++	// Those that are much slower than the fastest would only delay the urgent blocks.
++	sharing := 0
++	for _, c := range lane {
++		if c.pipeline.speed*4 >= lane[0].pipeline.speed {
++			sharing++
++		}
++	}
++	for _, r := range missing {
++		free := t.requestingPeer(r) == nil
++		if !free && !p.canCopy(r, now) {
++			continue
++		}
++		near := r >= f.first && r < f.first+urgentBlocks
++		switch {
++		case f.afterJump(r) && rank >= 0 && rank < sharing || !free && near:
++			late = append(late, r)
++		case r < f.first:
++			// Copies among these are rare, and the order doesn't matter.
++			head = append(head, r)
++		case !free:
++			copies = append(copies, r)
++		case near && rank >= sharing:
++			urgent = append(urgent, r)
++		case near && rank >= 0 && int((r-f.first)/turnBlocks)%sharing == rank:
++			turn = append(turn, r)
++		default:
++			rest = append(rest, r)
++		}
++	}
++	soon = slices.Concat(late, turn, rest, copies, urgent)
++	if f.unverified && f.next {
++		return soon, head
++	}
++	return append(soon, head...), nil
++}
++
++// requestCopy is a request for a block that another connection has been asked for already.
++type requestCopy struct {
++	peer      *PeerConn
++	when, due time.Time
++}
++
++// Called when a request of the connection has ended. The block may still be on its way from others.
++func (t *Torrent) endRequest(r RequestIndex, c *PeerConn) {
++	copies := t.requestCopies[r]
++	if t.requestingPeer(r) == c {
++		if len(copies) == 0 {
++			delete(t.requestState, r)
++			return
++		}
++		t.requestState[r] = newRequestState(copies[0].peer, copies[0].when, copies[0].due)
++		copies = copies[1:]
++	} else {
++		i := slices.IndexFunc(copies, func(rc requestCopy) bool { return rc.peer == c })
++		if i < 0 {
++			panic("connection doesn't have the request")
++		}
++		copies = slices.Delete(slices.Clone(copies), i, i+1)
++	}
++	if len(copies) == 0 {
++		delete(t.requestCopies, r)
++	} else {
++		t.requestCopies[r] = copies
++	}
++}
++
++// Records a request that was just sent.
++func (t *Torrent) beginRequest(r RequestIndex, c *PeerConn, when, due time.Time) {
++	if t.requestingPeer(r) == nil {
++		t.requestState[r] = newRequestState(c, when, due)
++		return
++	}
++	g.MakeMapIfNil(&t.requestCopies)
++	t.requestCopies[r] = append(t.requestCopies[r], requestCopy{c, when, due})
++}
++
++// When the connection was asked for the block.
++func (t *Torrent) requestedAt(r RequestIndex, c *PeerConn) time.Time {
++	if t.requestingPeer(r) != c {
++		for _, rc := range t.requestCopies[r] {
++			if rc.peer == c {
++				return rc.when
++			}
++		}
++	}
++	return t.requestState[r].when
++}
++
++// SetUploadSlots lets only some of the peers that want data from us have it: the n that send us
++// the most, and one other in turn, which may do so if it is given something. The upload is too
++// small to be of use to anyone if everybody gets a share of it, and peers favour those who give
++// them the most. Call it every few seconds. Zero lets everybody have data.
++func (t *Torrent) SetUploadSlots(n, turn int) {
++	t.lockDomain()
++	defer t.unlockDomain()
++	var want []*PeerConn
++	for c := range t.conns {
++		if !c.closed.IsSet() && c.wireState.PeerInterested() {
++			want = append(want, c)
++		}
++	}
++	before := t.uploadSlots
++	t.uploadSlots = nil
++	if n > 0 && len(want) > n+1 {
++		slices.SortFunc(want, func(a, b *PeerConn) int {
++			return cmp.Or(cmp.Compare(b.pipeline.speed, a.pipeline.speed), cmp.Compare(a.RemoteAddr.String(), b.RemoteAddr.String()))
++		})
++		t.uploadSlots = map[*PeerConn]struct{}{}
++		for _, c := range append(want[:n:n], want[n+turn%(len(want)-n)]) {
++			t.uploadSlots[c] = struct{}{}
++		}
++	}
++	if before == nil && t.uploadSlots == nil {
++		return
++	}
++	for c := range t.conns {
++		c.tickleWriter()
++	}
++}
++
++// ForgetPiece marks every block of an incomplete piece as missing, for storage that has dropped
++// them. Without it only the blocks that never came are requested, and once they are here the
++// piece fails its check and has to be fetched again.
++func (t *Torrent) ForgetPiece(piece int) {
++	t.lockDomain()
++	defer t.unlockDomain()
++	if t.closed.IsSet() || t.pieceComplete(piece) || t.piece(piece).numDirtyChunks() == 0 {
++		return
++	}
++	t.clearPieceTouchers(piece)
++	t.pendAllChunkSpecs(piece)
++	t.updatePieceRequestOrderPiece(piece)
++}
 diff -ruN a/peer.go b/peer.go
---- a/peer.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/peer.go	2026-12-28 03:40:17.243856339 +0000
+--- a/peer.go	2026-12-28 16:02:18.000000000 +0000
++++ b/peer.go	2026-12-28 16:02:18.071574766 +0000
+@@ -276,7 +276,7 @@
+ 	piece.unpendChunkIndex(chunkIndexFromChunkSpec(ppReq.ChunkSpec, t.chunkSize))
+ 
+ 	// Cancel pending requests for this chunk from *other* peers.
+-	if other := t.requestingPeer(req); other != nil {
++	for other := t.requestingPeer(req); other != nil; other = t.requestingPeer(req) {
+ 		if chunkProvider(other) == from {
+ 			other.logger.Slogger().Error("received chunk but still pending request", "peer", other, "req", req)
+ 			panic("should not be pending request from conn that just received it")
 @@ -394,16 +394,6 @@
  
  type peerLocalPublicAddr = IpPort
@@ -19,9 +389,17 @@ diff -ruN a/peer.go b/peer.go
  	if p.bannableAddr.Ok {
  		p.t.smartBanCache.RecordBlock(p.bannableAddr.Value, req, blockData)
 diff -ruN a/peerconn.go b/peerconn.go
---- a/peerconn.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/peerconn.go	2026-12-28 03:40:17.243657155 +0000
-@@ -82,7 +82,8 @@
+--- a/peerconn.go	2026-12-28 16:02:18.000000000 +0000
++++ b/peerconn.go	2026-12-28 16:02:18.080518480 +0000
+@@ -17,7 +17,6 @@
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+-	"weak"
+ 
+ 	"github.com/RoaringBitmap/roaring/v2"
+ 	"github.com/anacrolix/chansync"
+@@ -82,7 +81,8 @@
  	needRequestUpdate    updateRequestReason
  	updateRequestsTimer  *releasedTimer
  	lastRequestUpdate    time.Time
@@ -31,7 +409,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  	lastBecameInterested time.Time
  	priorInterest        time.Duration
  
-@@ -143,6 +144,8 @@
+@@ -143,6 +143,8 @@
  	// be uploaded.
  	unreadPeerRequests map[Request]struct{}
  	readyPeerRequests  map[Request]peerRequestData
@@ -40,7 +418,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  	// Total peer request data buffered has decreased, so the server can read more.
  	peerRequestDataAllocDecreased chansync.BroadcastCond
  	// A routine is handling buffering peer request data.
-@@ -424,6 +427,7 @@
+@@ -424,6 +426,7 @@
  	panicif.False(me.wireState.HavePeerRequest(r))
  	g.MakeMapIfNilWithCap(&me.unreadPeerRequests, localClientReqq)
  	me.unreadPeerRequests[r] = struct{}{}
@@ -48,7 +426,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  }
  
  func (cn *PeerConn) choke(msg messageWriter) (more bool) {
-@@ -572,9 +576,19 @@
+@@ -572,9 +575,19 @@
  
  func (cn *PeerConn) peerSentHave(piece pieceIndex) error {
  	added, err := cn.wireState.RecvHave(piece, cn.t.numPiecesOption())
@@ -69,7 +447,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  	cn.t.incPieceAvailability(piece)
  	if cn.t.wantPieceIndex(piece) {
  		cn.onNeedUpdateRequests("have")
-@@ -774,6 +788,12 @@
+@@ -774,6 +787,12 @@
  	if !c.t.havePiece(pieceIndex(r.Index)) {
  		// TODO: Tell the peer we don't have the piece, and reject this request.
  		requestsReceivedForMissingPieces.Add(1)
@@ -82,7 +460,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  		return fmt.Errorf("peer requested piece we don't have: %v", r.Index.Int())
  	}
  	// In v2 and hybrid torrents peers see a file's last piece padded with zeros to the piece length
-@@ -805,7 +825,7 @@
+@@ -805,7 +824,7 @@
  	c.locker().Lock()
  again:
  	if !c.closed.IsSet() {
@@ -91,7 +469,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  			c.servePeerRequest(r)
  			goto again
  		}
-@@ -898,6 +918,7 @@
+@@ -898,6 +917,7 @@
  	g.MustDelete(c.unreadPeerRequests, r)
  	g.MakeMapIfNil(&c.readyPeerRequests)
  	c.readyPeerRequests[r] = prd
@@ -99,7 +477,17 @@ diff -ruN a/peerconn.go b/peerconn.go
  	c.tickleWriter()
  }
  
-@@ -1540,7 +1561,7 @@
+@@ -1509,6 +1529,9 @@
+ 	if c.t.dataUploadDisallowed {
+ 		return false
+ 	}
++	if c.t.uploadSlots != nil && !g.MapContains(c.t.uploadSlots, c) {
++		return false
++	}
+ 	if c.t.seeding() {
+ 		return true
+ 	}
+@@ -1540,7 +1563,7 @@
  		if !c.unchoke(msg) {
  			return false
  		}
@@ -108,7 +496,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  			now := time.Now()
  			res := c.t.cl.config.UploadRateLimiter.ReserveN(now, int(r.Length))
  			if !res.OK() {
-@@ -1937,7 +1958,7 @@
+@@ -1937,7 +1960,7 @@
  
  // The actual value to use as the maximum outbound requests.
  func (cn *PeerConn) nominalMaxRequests() maxRequests {
@@ -117,7 +505,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  }
  
  // Set the Peer loggers. This is given Client loggers, and later Torrent loggers when the Torrent is
-@@ -2131,11 +2152,15 @@
+@@ -2131,12 +2154,12 @@
  		return true, errors.New("too many outstanding requests")
  	}
  	ppReq := cn.t.requestIndexToRequest(r)
@@ -126,15 +514,15 @@ diff -ruN a/peerconn.go b/peerconn.go
 +	due := now.Add(cn.expectedDelay())
  	panicif.False(cn.wireState.SentRequest(ppReq))
  	cn.requestIndexes().Requests.Add(r)
- 	cn.t.requestState[r] = requestState{
- 		peer: weak.Make(cn),
+-	cn.t.requestState[r] = requestState{
+-		peer: weak.Make(cn),
 -		when: time.Now(),
-+		when: now,
-+		due:  due,
- 	}
+-	}
++	cn.t.beginRequest(r, cn, now, due)
  	cn.updateExpectingChunks()
  	for _, f := range cn.callbacks.SentRequest {
-@@ -2155,8 +2180,7 @@
+ 		f(PeerRequestEvent{cn, ppReq})
+@@ -2155,8 +2178,7 @@
  	}
  	me.onDeletedRequest(r)
  	me.handleCancel(r)
@@ -144,7 +532,7 @@ diff -ruN a/peerconn.go b/peerconn.go
  		me.onNeedUpdateRequests(peerUpdateRequestsPeerCancelReason)
  	}
  }
-@@ -2181,9 +2205,19 @@
+@@ -2181,9 +2203,19 @@
  	r := c.repliedRequest(req, outstanding)
  	if outstanding {
  		c.onDeletedRequest(r)
@@ -166,7 +554,20 @@ diff -ruN a/peerconn.go b/peerconn.go
  		c.onNeedUpdateRequests(peerUpdateRequestsRemoteRejectReason)
  	}
  	return true
-@@ -2280,7 +2314,8 @@
+@@ -2195,11 +2227,7 @@
+ 		f(PeerRequestEvent{c, c.t.requestIndexToRequest(r)})
+ 	}
+ 	c.updateExpectingChunks()
+-	// TODO: Can't this happen if a request is stolen?
+-	if c.t.requestingPeer(r) != c {
+-		panic("only one peer should have a given request at a time")
+-	}
+-	delete(c.t.requestState, r)
++	c.t.endRequest(r, c)
+ }
+ 
+ // Our request and cancel indexes, for the request strategy.
+@@ -2280,7 +2308,8 @@
  }
  
  func (p *PeerConn) isLowOnRequests() bool {
@@ -176,12 +577,12 @@ diff -ruN a/peerconn.go b/peerconn.go
  }
  
  // Checks a received chunk against what we asked this peer for, and takes it for the Torrent.
-@@ -2353,10 +2388,12 @@
+@@ -2353,10 +2382,12 @@
  			panicif.NotEq(c.repliedRequest(ppReq, requested), req)
  		}
  		if requested {
 +			now := time.Now()
-+			c.pipeline.received(now, len(msg.Piece), now.Sub(c.t.requestState[req].when), c.wireState.NumRequests())
++			c.pipeline.received(now, len(msg.Piece), now.Sub(c.t.requestedAt(req, c)), c.wireState.NumRequests())
  			c.onDeletedRequest(req)
  		}
  		if intended {
@@ -192,8 +593,8 @@ diff -ruN a/peerconn.go b/peerconn.go
  		} else {
 diff -ruN a/pipeline.go b/pipeline.go
 --- a/pipeline.go	1970-01-01 00:00:00.000000000 +0000
-+++ b/pipeline.go	2026-12-28 03:40:17.243493195 +0000
-@@ -0,0 +1,199 @@
++++ b/pipeline.go	2026-12-28 16:02:18.080439507 +0000
+@@ -0,0 +1,238 @@
 +package torrent
 +
 +// Not part of the upstream library. See ../torrent.patch and PATCHES.md.
@@ -204,13 +605,14 @@ diff -ruN a/pipeline.go b/pipeline.go
 +// each connection keeps pipelineTime worth of requests outstanding at the speed it has shown.
 +
 +import (
++	"slices"
 +	"time"
 +)
 +
 +const (
 +	// How much data to keep requested, as time at the connection's measured speed. It must exceed
 +	// the round trip time, or the connection can't speed up.
-+	pipelineTime = 400 * time.Millisecond
++	pipelineTime = 250 * time.Millisecond
 +	// A new connection's requests, before its speed is known.
 +	initialPipeline = 16
 +	minPipeline     = 4
@@ -242,6 +644,11 @@ diff -ruN a/pipeline.go b/pipeline.go
 +	starved bool
 +	// The last update found fewer requests than wanted.
 +	dry bool
++
++	// When requests were sent after a time without any.
++	busySince time.Time
++	// It owes us blocks and doesn't send them. See PeerConn.responsive.
++	silent bool
 +}
 +
 +func (me *pipeline) sent(now time.Time, outstanding int) {
@@ -249,6 +656,7 @@ diff -ruN a/pipeline.go b/pipeline.go
 +		return
 +	}
 +	me.starved = true
++	me.busySince = now
 +	if now.Sub(me.periodStart) >= speedPeriod {
 +		me.periodStart, me.periodBytes = now, 0
 +	}
@@ -259,6 +667,7 @@ diff -ruN a/pipeline.go b/pipeline.go
 +		me.latency = max(latency, time.Microsecond)
 +	}
 +	me.lastBlock = now
++	me.silent = false
 +	me.periodBytes += int64(bytes)
 +	elapsed := now.Sub(me.periodStart)
 +	if elapsed < speedPeriod {
@@ -276,6 +685,9 @@ diff -ruN a/pipeline.go b/pipeline.go
 +
 +// The number of requests to keep outstanding.
 +func (me *pipeline) window(chunkSize int) maxRequests {
++	if me.silent {
++		return minPipeline
++	}
 +	if me.speed == 0 {
 +		return initialPipeline
 +	}
@@ -293,7 +705,13 @@ diff -ruN a/pipeline.go b/pipeline.go
 +
 +// Everything the peer still has to answer.
 +func (p *PeerConn) numPending() maxRequests {
-+	return p.wireState.NumRequests() + p.wireState.NumCancelled()
++	n := p.wireState.NumRequests() + p.wireState.NumCancelled()
++	if p.t.focus.on {
++		// After a jump the answers to the cancels take a round trip, and the new requests can't
++		// wait for them. Peers allow for more requests than we usually make.
++		n = max(p.wireState.NumRequests(), n-max(0, p.PeerMaxRequests-p.nominalMaxRequests()))
++	}
++	return n
 +}
 +
 +func (p *PeerConn) expectedDelay() time.Duration {
@@ -303,7 +721,7 @@ diff -ruN a/pipeline.go b/pipeline.go
 +// The speed below which a connection only gets pieces that aren't needed soon.
 +func (t *Torrent) slowSpeed() (ret float64) {
 +	for c := range t.conns {
-+		if !c.wireState.PeerChoking() {
++		if !c.wireState.PeerChoking() && !c.pipeline.silent {
 +			ret = max(ret, c.pipeline.speed/slowFactor)
 +		}
 +	}
@@ -312,12 +730,17 @@ diff -ruN a/pipeline.go b/pipeline.go
 +
 +// Whether a piece that is needed soon should be left to faster connections.
 +func (p *PeerConn) leaveToFaster(piece pieceIndex, slowSpeed float64) bool {
-+	if p.pipeline.speed >= slowSpeed {
++	now := time.Now()
++	if p.t.inFocus(piece) {
++		if lane := p.t.fastLane(now); len(lane) > 0 {
++			return !slices.Contains(lane, p)
++		}
++	}
++	if p.pipeline.speed >= slowSpeed && !p.pipeline.silent {
 +		return false
 +	}
-+	now := time.Now()
 +	for c := range p.t.conns {
-+		if c.pipeline.speed >= slowSpeed && !c.wireState.PeerChoking() && c.peerHasPiece(piece) && !c.refuses(piece, now) {
++		if c.pipeline.speed >= slowSpeed && !c.pipeline.silent && !c.wireState.PeerChoking() && c.peerHasPiece(piece) && !c.refuses(piece, now) {
 +			return true
 +		}
 +	}
@@ -361,7 +784,12 @@ diff -ruN a/pipeline.go b/pipeline.go
 +func (t *Torrent) HurryRequests() {
 +	t.lockDomain()
 +	defer t.unlockDomain()
++	now := time.Now()
 +	for c := range t.conns {
++		c.responsive(now)
++		if t.focus.on && now.Sub(c.lastRequestUpdate) < dryPeriod && !slices.Contains(t.focus.lane, c) {
++			continue // This runs often while a reader waits, which concerns only the fastest.
++		}
 +		fresh := c.wireState.NumRequests() == 0 && time.Since(c.lastRequestUpdate) >= time.Second
 +		if (c.pipeline.speed > 0 || fresh) && !c.wireState.PeerChoking() && c.isLowOnRequests() {
 +			c.onNeedUpdateRequests(peerUpdateRequestsHurryReason)
@@ -377,6 +805,10 @@ diff -ruN a/pipeline.go b/pipeline.go
 +	Choked bool
 +	// Bytes per second, or zero if unknown.
 +	Speed float64
++	// The shortest time between a request and its block, or zero if unknown.
++	Latency time.Duration
++	// One of the fastest, which get the piece that a reader waits for.
++	Fast bool
 +}
 +
 +// Transfers returns the state of every connection.
@@ -384,18 +816,26 @@ diff -ruN a/pipeline.go b/pipeline.go
 +	t.rLockDomain()
 +	defer t.rUnlockDomain()
 +	ret := make(map[*PeerConn]Transfer, len(t.conns))
++	fastest := 0.0
++	for c := range t.conns {
++		if !c.pipeline.silent && !c.wireState.PeerChoking() {
++			fastest = max(fastest, c.pipeline.speed)
++		}
++	}
 +	for c := range t.conns {
 +		ret[c] = Transfer{
 +			Outstanding: c.wireState.NumRequests(),
 +			Choked:      c.wireState.Interested() && c.wireState.PeerChoking(),
 +			Speed:       c.pipeline.speed,
++			Latency:     c.pipeline.latency,
++			Fast:        fastest > 0 && c.pipeline.speed*4 >= fastest && !c.pipeline.silent && !c.wireState.PeerChoking(),
 +		}
 +	}
 +	return ret
 +}
 diff -ruN a/requesting.go b/requesting.go
---- a/requesting.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/requesting.go	2026-12-28 03:40:17.243832195 +0000
+--- a/requesting.go	2026-12-28 16:02:18.000000000 +0000
++++ b/requesting.go	2026-12-28 16:02:18.072891574 +0000
 @@ -49,6 +49,8 @@
  	// Torrent's peers, so if someone else fills them while we're still sorting, our comparisons are
  	// against another peer's states.
@@ -415,7 +855,7 @@ diff -ruN a/requesting.go b/requesting.go
  		}
  		ml = ml.Then(cmp.Compare(leftRequest, rightRequest))
  	}
-@@ -215,7 +218,8 @@
+@@ -215,12 +218,15 @@
  		requestIndexes: t.requestIndexes,
  	}
  	candidateLimit := p.requestCandidateLimit()
@@ -425,7 +865,14 @@ diff -ruN a/requesting.go b/requesting.go
  	requestHeap.pieceStates.Clear()
  	requestHeap.pieceStatesGen = t.requestPieceStates.gen
  	t.logPieceRequestOrder()
-@@ -229,6 +233,14 @@
+ 	// Caller-provided allocation for roaring bitmap iteration.
+ 	var it typedRoaring.Iterator[RequestIndex]
++	// Blocks of the piece in focus that come after those of the piece behind it.
++	var later []RequestIndex
+ 	t.getRequestablePieces(
+ 		func(ih metainfo.Hash, pieceIndex int, pieceExtra requestStrategy.PieceRequestOrderState) bool {
+ 			if ih != *t.canonicalShortInfohash() {
+@@ -229,8 +235,18 @@
  			if !p.peerHasPiece(pieceIndex) {
  				return true
  			}
@@ -439,16 +886,25 @@ diff -ruN a/requesting.go b/requesting.go
 +			}
  			requestHeap.pieceStates.Set(pieceIndex, pieceExtra)
  			allowedFast := p.wireState.PeerAllowedFast().Contains(pieceIndex)
++			focused := t.focus.on && pieceIndex == t.focus.piece
++			var missing []RequestIndex
  			t.iterUndirtiedRequestIndexesInPiece(&it, pieceIndex, func(r requestStrategy.RequestIndex) {
-@@ -252,48 +264,32 @@
+ 				if !allowedFast {
+ 					// We must signal interest to request this. TODO: We could set interested if the
+@@ -251,49 +267,45 @@
+ 					// Can't re-request while awaiting acknowledgement.
  					return
  				}
- 				requestingPeer := t.requestingPeer(r)
--				if requestingPeer == nil || requestingPeer == p {
-+				if requestingPeer == p {
++				if p.requestIndexes().Requests.Contains(r) {
 +					// Outstanding already. Considering it again would only slow the heap down.
 +					return
 +				}
++				if focused {
++					missing = append(missing, r)
++					return
++				}
+ 				requestingPeer := t.requestingPeer(r)
+-				if requestingPeer == nil || requestingPeer == p {
 +				if requestingPeer == nil || p.canHurry(pieceExtra.Priority, r, now) {
  					if len(requestHeap.requestIndexes) < candidateLimit {
  						requestHeap.requestIndexes = append(requestHeap.requestIndexes, r)
@@ -460,6 +916,13 @@ diff -ruN a/requesting.go b/requesting.go
 -					stealCandidates = append(stealCandidates, r)
  				}
  			})
++			if focused {
++				missing, later = p.focusOrder(missing, now)
++				requestHeap.requestIndexes = append(requestHeap.requestIndexes, missing...)
++			} else if later != nil && pieceIndex == t.focus.piece+1 {
++				requestHeap.requestIndexes = append(requestHeap.requestIndexes, later...)
++				later = nil
++			}
  			return len(requestHeap.requestIndexes) < candidateLimit
  		},
  	)
@@ -468,6 +931,7 @@ diff -ruN a/requesting.go b/requesting.go
 -		stealCandidates,
 -		candidateLimit,
 -	)
++	requestHeap.requestIndexes = append(requestHeap.requestIndexes, later...)
 +	if !t.hasActiveWebseedRequests() {
 +		requestHeap.ordered = len(requestHeap.requestIndexes)
 +	}
@@ -501,7 +965,16 @@ diff -ruN a/requesting.go b/requesting.go
  }
  
  // Update requests if there's a reason assigned.
-@@ -379,32 +375,35 @@
+@@ -307,7 +319,7 @@
+ // Updates requests right now with the given reason. Clobbers any deferred reason if there was one.
+ // Does all the necessary checks and includes profiler tags to assign the overhead.
+ func (p *PeerConn) updateRequestsWithReason(reason updateRequestReason) {
+-	if p.closed.IsSet() {
++	if p.closed.IsSet() || p.t.holdRequests {
+ 		return
+ 	}
+ 	if reason == peerUpdateRequestsTimerReason {
+@@ -379,32 +391,35 @@
  	if !p.setInterested(next.Interested) {
  		return
  	}
@@ -553,7 +1026,7 @@ diff -ruN a/requesting.go b/requesting.go
  		}
  
  		existing := t.requestingPeer(req)
-@@ -416,17 +415,9 @@
+@@ -416,20 +431,19 @@
  				continue
  			}
  
@@ -570,11 +1043,22 @@ diff -ruN a/requesting.go b/requesting.go
 -			if !t.stealRequestGraceElapsed(req) {
 +			// Upstream also moves requests to connections with shorter queues, whatever the piece.
 +			// Here only pieces that are needed soon are worth asking for twice.
-+			if !p.canHurry(t.piece(t.pieceIndexOfRequestIndex(req)).purePriority(), req, now) {
++			piece := t.pieceIndexOfRequestIndex(req)
++			if t.focus.on && piece == t.focus.piece {
++				// Both may answer, and whoever comes second is cancelled.
++				if !p.canCopy(req, now) {
++					continue
++				}
++			} else if !p.canHurry(t.piece(piece).purePriority(), req, now) {
  				continue
++			} else {
++				t.cancelRequest(req)
  			}
- 			t.cancelRequest(req)
-@@ -444,26 +435,8 @@
+-			t.cancelRequest(req)
+ 		}
+ 		more = p.mustRequest(req)
+ 		if !more {
+@@ -444,26 +458,8 @@
  			"couldn't fill apply entire request state [newRequests=%v]",
  			current.Requests.GetCardinality()-originalRequestCount))
  	}
@@ -605,7 +1089,7 @@ diff -ruN a/requesting.go b/requesting.go
  // This could be set to 10s to match the unchoke/request update interval recommended by some
 diff -ruN a/serving.go b/serving.go
 --- a/serving.go	1970-01-01 00:00:00.000000000 +0000
-+++ b/serving.go	2026-12-28 03:40:17.243507146 +0000
++++ b/serving.go	2026-12-28 16:02:18.073102830 +0000
 @@ -0,0 +1,74 @@
 +package torrent
 +
@@ -682,9 +1166,22 @@ diff -ruN a/serving.go b/serving.go
 +	return ok && now.Before(last.until)
 +}
 diff -ruN a/torrent.go b/torrent.go
---- a/torrent.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/torrent.go	2026-12-28 03:40:17.246777167 +0000
-@@ -2830,7 +2830,9 @@
+--- a/torrent.go	2026-12-28 16:02:18.000000000 +0000
++++ b/torrent.go	2026-12-28 16:02:18.076716504 +0000
+@@ -212,6 +212,12 @@
+ 
+ 	// Last active PeerConn request for each chunk.
+ 	requestState map[RequestIndex]requestState
++	// Requests for the same chunks to more connections.
++	requestCopies map[RequestIndex][]requestCopy
++	focus         focus
++	holdRequests  bool
++	// The connections that may have data from us, or nil for all.
++	uploadSlots map[*PeerConn]struct{}
+ 	// Chunks we've written to since the corresponding piece was last checked.
+ 	dirtyChunks typedRoaring.Bitmap[RequestIndex]
+ 
+@@ -2830,7 +2836,9 @@
  	if t.needData() {
  		return true
  	}
@@ -695,18 +1192,33 @@ diff -ruN a/torrent.go b/torrent.go
  }
  
  func (t *Torrent) wantAnyConns() bool {
-@@ -3762,6 +3764,8 @@
+@@ -3683,8 +3691,8 @@
+ 
+ func (t *Torrent) cancelRequest(r RequestIndex) *PeerConn {
+ 	p := t.requestingPeer(r)
+-	if p != nil {
+-		p.cancel(r)
++	for c := p; c != nil; c = t.requestingPeer(r) {
++		c.cancel(r)
+ 	}
+ 	// TODO: This is a check that an old invariant holds. It can be removed after some testing.
+ 	//delete(t.pendingRequests, r)
+@@ -3762,6 +3770,12 @@
  type requestState struct {
  	peer weak.Pointer[PeerConn]
  	when time.Time
 +	// When the block should have arrived.
 +	due time.Time
++}
++
++func newRequestState(c *PeerConn, when, due time.Time) requestState {
++	return requestState{peer: weak.Make(c), when: when, due: due}
  }
  
  // Returns an error if a received chunk is out of bounds in some way.
 diff -ruN a/utp.go b/utp.go
---- a/utp.go	2026-12-28 01:51:29.000000000 +0000
-+++ b/utp.go	2026-12-28 03:40:17.246974650 +0000
+--- a/utp.go	2026-12-28 16:02:18.000000000 +0000
++++ b/utp.go	2026-12-28 16:02:18.079090687 +0000
 @@ -29,7 +29,9 @@
  	fc firewallCallback,
  	slogger *slog.Logger,

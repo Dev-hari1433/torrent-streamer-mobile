@@ -38,7 +38,8 @@ Torrent Streamer plays a video from a magnet link or a `.torrent` file while it 
 
 **Streaming**
 - Starts as soon as the first pieces are there, and fetches what the player needs next first.
-- Files from a few megabytes to 80 GB and more, in the same small cache: 64 to 350 MB, in memory on most phones.
+- Files from a few megabytes to 100 GB and more, in the same small cache: 64 to 512 MB, in memory on most phones.
+- Fast jumps: the film goes on with the first data that arrives, and the rest is checked in the background.
 - Up to 200 peers over TCP and uTP, found through trackers, DHT, peer exchange and the local network.
 - The same speed on mobile data as on Wi-Fi, and films go on when the phone changes between them.
 
@@ -73,7 +74,7 @@ flowchart LR
     SWARM[("BitTorrent<br/>swarm")] <-->|TCP, uTP| ENGINE
     subgraph PHONE["Your phone, one process"]
         direction LR
-        ENGINE["Go engine<br/>chooses and checks pieces"] --> RING["Ring cache<br/>64 to 350 MB"]
+        ENGINE["Go engine<br/>chooses and checks pieces"] --> RING["Ring cache<br/>64 to 512 MB"]
         RING --> HTTP["Local stream<br/>127.0.0.1"]
         HTTP --> PLAYER["Media3 player<br/>+ FFmpeg sound"]
         PLAYER -.->|position| ENGINE
@@ -81,7 +82,7 @@ flowchart LR
 ```
 
 - **The engine** is written in Go around a [patched copy](go-engine/third_party/torrent/PATCHES.md) of [anacrolix/torrent](https://github.com/anacrolix/torrent). A scheduler follows the playhead and moves late blocks to faster peers.
-- **The cache** is a ring of whole pieces. What you have watched makes room for what comes next, so even an 80 GB film needs no more than 350 MB.
+- **The cache** is a ring of whole pieces. What you have watched makes room for what comes next, so even a 100 GB film needs no more than 512 MB, apart from rare torrents with pieces of more than 100 MB.
 - **The player** is Media3 ExoPlayer with a Compose interface. It reads from a server that only this phone can reach, with a new secret token for each stream.
 
 Every piece is checked against the torrent's hash before the player sees it.

@@ -13,16 +13,34 @@ import (
 
 const (
 	checkInterval = 500 * time.Millisecond
-	hurryInterval = 150 * time.Millisecond
-	noPeersAfter  = 20 * time.Second
+	peersInterval = 200 * time.Millisecond
+	// focusInterval is how often late blocks of the piece that the player waits for are requested
+	// again, and hurryTicks how many of these pass between looking at the others.
+	focusInterval = 50 * time.Millisecond
+	hurryTicks    = 3
+	// seekReport is how often progress is told while the player waits.
+	seekReport = 250 * time.Millisecond
+
+	uploadInterval = 10 * time.Second
+	// uploadSlots peers that give us the most get data from us, and one more, which changes after
+	// uploadTurns intervals.
+	uploadSlots  = 5
+	uploadTurns  = 3
+	noPeersAfter = 20 * time.Second
 )
 
 // monitor watches for slow peers and reports telemetry.
 func (s *Session) monitor() {
 	check := time.NewTicker(checkInterval)
 	defer check.Stop()
-	hurry := time.NewTicker(hurryInterval)
-	defer hurry.Stop()
+	focus := time.NewTicker(focusInterval)
+	defer focus.Stop()
+	watch := time.NewTicker(peersInterval)
+	defer watch.Stop()
+	upload := time.NewTicker(uploadInterval)
+	defer upload.Stop()
+	quick := time.NewTicker(min(seekReport, s.cfg.TelemetryInterval))
+	defer quick.Stop()
 	report := time.NewTicker(s.cfg.TelemetryInterval)
 	defer report.Stop()
 	var (
@@ -30,19 +48,34 @@ func (s *Session) monitor() {
 		rates rates
 		alone alone
 	)
-	for {
+	for ticks, turns := 0, 0; ; {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-hurry.C:
+		case <-focus.C:
 			// Moves requests that are late, or wait in a slow peer's queue, to faster peers.
-			s.t.HurryRequests()
+			st := s.current()
+			if st != nil {
+				st.refocus()
+			}
+			if ticks++; ticks%hurryTicks == 0 || st != nil && st.focused.Load() {
+				s.t.HurryRequests()
+			}
+		case <-watch.C:
+			s.checkPeers(&slow)
+		case <-upload.C:
+			s.t.SetUploadSlots(uploadSlots, turns/uploadTurns)
+			turns++
+			s.transport.judge(s.t.Transfers())
+		case now := <-quick.C:
+			if st := s.current(); st != nil && st.focused.Load() {
+				s.cfg.Emit("TELEMETRY", s.sample(now, &rates))
+			}
 		case <-check.C:
 			if s.store.Broken() {
 				s.fail(NoSpace)
 				return
 			}
-			s.checkPeers(&slow)
 			st := s.current()
 			if alone.tell(s.t.Stats().ActivePeers > 0 || st != nil && st.loadedToEnd()) {
 				s.cfg.Emit("NOTICE", map[string]any{"code": "NO_PEERS"})
@@ -91,11 +124,13 @@ func (s *Session) checkPeers(slow *scheduler.SlowPeers[*torrent.PeerConn]) {
 		return
 	}
 	now := time.Now()
+	transfers := s.t.Transfers()
 	var peers []scheduler.Peer[*torrent.PeerConn]
 	for _, c := range s.t.PeerConns() {
 		stats := c.Stats()
 		peers = append(peers, scheduler.Peer[*torrent.PeerConn]{
 			ID: c, UsefulBytes: stats.BytesReadUsefulData.Int64(), HeldFor: s.owed.since(c, u.Blocking, now),
+			Latency: transfers[c].Latency,
 		})
 	}
 	for _, c := range slow.Check(now, peers) {
@@ -136,6 +171,9 @@ func (s *Session) sample(now time.Time, r *rates) telemetry.Sample {
 		} else {
 			out.PeersTCP++
 		}
+		if tr.Fast {
+			out.PeersFast++
+		}
 		switch {
 		case tr.Choked:
 			out.PeersChoked++
@@ -149,6 +187,8 @@ func (s *Session) sample(now time.Time, r *rates) telemetry.Sample {
 	}
 	out.RingFillMBps = telemetry.MB(int64(r.fill.Add(now, stats.PiecesHashedGood.Int64()*st.plan.PieceLength)))
 	out.BlockingWaitMs = st.takeWait(now).Milliseconds()
+	out.LastSeekMs = time.Duration(st.lastSeek.Load()).Milliseconds()
+	out.SeekPct = st.seekPct()
 	use := s.store.Usage()
 	u := st.lastUpdate()
 	status := s.store.Status(u.Window)

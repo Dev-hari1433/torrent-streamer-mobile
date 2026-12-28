@@ -460,3 +460,91 @@ func TestConcurrentSliding(t *testing.T) {
 		}
 	})
 }
+
+func arrived(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestReadBeforeTheCheck(t *testing.T) {
+	eachMode(t, func(t *testing.T, m Mode) {
+		const pl = 100_000
+		s := open(t, plan(m, pl, 5))
+		s.SetWindow([]Range{{0, 4}})
+		p, buf := piece{s, 1, pl}, make([]byte, pl)
+		read := func(off int64, unverified bool, want int) {
+			t.Helper()
+			if n, err := s.Read(1, buf[off:], off, unverified); n != want || err != nil {
+				t.Errorf("Read at %d = %d, %v, want %d", off, n, err, want)
+			}
+		}
+		news := s.Arrival()
+		read(0, true, 0)
+		write(t, p, 2*chunkSize, bytes.Repeat([]byte{7}, chunkSize))
+		if !arrived(news) {
+			t.Error("a waiting reader did not hear of the block")
+		}
+		read(0, true, 0)
+		read(2*chunkSize+100, true, chunkSize-100)
+		if buf[2*chunkSize+100] != 7 {
+			t.Error("wrong bytes")
+		}
+		read(2*chunkSize, false, 0)
+		if got := s.Arrived(1, 2*chunkSize-10, pl-2*chunkSize); got != chunkSize {
+			t.Errorf("%d bytes arrived", got)
+		}
+		fill(t, p, 7)
+		if err := p.MarkComplete(); err != nil {
+			t.Fatal(err)
+		}
+		read(100, false, pl-100)
+		if s.TakeCorrupt() != 0 {
+			t.Error("a good piece counts as corrupt")
+		}
+	})
+}
+
+func TestCorruptBytesAreNotTrustedTwice(t *testing.T) {
+	const pl = 4 * chunkSize
+	s := open(t, plan(ModeRAM, pl, 6))
+	s.SetWindow([]Range{{0, 5}})
+	buf := make([]byte, chunkSize)
+	fail := func(i int, served bool) piece {
+		t.Helper()
+		p := piece{s, i, pl}
+		fill(t, p, 1)
+		if served {
+			if n, _ := s.Read(i, buf, 0, true); n == 0 {
+				t.Fatal("nothing to read")
+			}
+		}
+		if err := p.MarkNotComplete(); err != nil {
+			t.Fatal(err)
+		}
+		fill(t, p, 2)
+		return p
+	}
+	fail(0, false)
+	if s.TakeCorrupt() != 0 || !s.Readable(0, 0, true) {
+		t.Error("nobody got bytes of piece 0, so nothing happened")
+	}
+	bad := fail(1, true)
+	if s.TakeCorrupt() != 1 || s.TakeCorrupt() != 0 {
+		t.Error("the failure must be told once")
+	}
+	if s.Readable(1, 0, true) || !s.Readable(0, 0, true) {
+		t.Error("only piece 1 has to wait for its check now")
+	}
+	if err := bad.MarkComplete(); err != nil || !s.Readable(1, 0, true) {
+		t.Errorf("a good piece is still refused: %v", err)
+	}
+	fail(2, true)
+	fail(3, true)
+	if s.Readable(0, 0, true) {
+		t.Error("after two failures everything has to wait for its check")
+	}
+}

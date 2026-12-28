@@ -276,7 +276,7 @@ func (t *Torrent) acceptChunk(from chunkProvider, msg *pp.Message, intended bool
 	piece.unpendChunkIndex(chunkIndexFromChunkSpec(ppReq.ChunkSpec, t.chunkSize))
 
 	// Cancel pending requests for this chunk from *other* peers.
-	if other := t.requestingPeer(req); other != nil {
+	for other := t.requestingPeer(req); other != nil; other = t.requestingPeer(req) {
 		if chunkProvider(other) == from {
 			other.logger.Slogger().Error("received chunk but still pending request", "peer", other, "req", req)
 			panic("should not be pending request from conn that just received it")

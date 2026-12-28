@@ -58,6 +58,7 @@ class EngineControllerTest {
             calls += "network $network"
         }
         override fun setUploadLimit(bytesPerSec: Long) { calls += "upload $bytesPerSec" }
+        override fun setFastSeek(on: Boolean) { calls += "fast $on" }
         override fun setMemoryPressure(level: Int) { calls += "pressure $level" }
         override fun close(timeoutMs: Int) {
             calls += "close"
@@ -95,6 +96,9 @@ class EngineControllerTest {
         assertEquals("/cache", config.getValue("cacheDir").jsonPrimitive.content)
         assertEquals("off", config.getValue("logLevel").jsonPrimitive.content)
         assertEquals("true", config.getValue("enableDht").jsonPrimitive.content)
+        assertEquals("AUTO", config.getValue("transport").jsonPrimitive.content)
+        assertEquals("true", config.getValue("fastSeek").jsonPrimitive.content)
+        assertEquals("200", config.getValue("maxPeers").jsonPrimitive.content)
     }
 
     @Test
@@ -103,10 +107,11 @@ class EngineControllerTest {
         c.setNetwork(NetworkState(true, true, false, "wlan0", 3))
         c.setMemoryPressure(2)
         c.setUploadLimit(99_000)
+        c.setFastSeek(false)
         c.open(magnet)
         val calls = engines.single().calls
         assertTrue(calls[0].startsWith("network") && """"interfaceName":"wlan0"""" in calls[0])
-        assertEquals(listOf("upload 99000", "pressure 2", "magnet ${magnet.uri}"), calls.drop(1))
+        assertEquals(listOf("upload 99000", "fast false", "pressure 2", "magnet ${magnet.uri}"), calls.drop(1))
     }
 
     @Test

@@ -24,12 +24,16 @@ data class Settings(
     /** Zero means no limit. */
     val uploadBytesPerSec: Long = DEFAULT_UPLOAD,
     val uploadOnMobileData: Boolean = true,
-    /** Some routers and providers slow down uTP, or fail on its many small packets. */
-    val utp: Boolean = true,
+    /** Plays data after a jump before all of its piece has been checked. */
+    val fastSeek: Boolean = true,
+    val transport: Transport = Transport.AUTO,
     /** The size of subtitles, where 1 is the size that Android suggests. */
     val subtitleScale: Float = 1f,
     val trackers: List<String> = DEFAULT_TRACKERS,
 )
+
+/** How to connect to sharers. Some routers and providers slow down uTP. The names go to the engine. */
+enum class Transport { AUTO, TCP, UTP }
 
 const val DEFAULT_UPLOAD = 4096L * 1024
 const val UNLIMITED = 0L
@@ -79,6 +83,10 @@ fun parseTrackers(text: String): Pair<List<String>, List<String>> {
     return good.take(MAX_TRACKERS) to bad + good.drop(MAX_TRACKERS)
 }
 
+/** Reads the stored choice. Those who switched uTP off in version 1.0 keep TCP. */
+internal fun transportOf(stored: String?, utp: Boolean?): Transport =
+    Transport.entries.find { it.name == stored } ?: if (utp == false) Transport.TCP else Transport.AUTO
+
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     "settings",
     // Defaults are better than an app that cannot start.
@@ -95,7 +103,8 @@ class SettingsStore(context: Context) {
             mobileData = p[MOBILE] ?: false,
             uploadBytesPerSec = p[UPLOAD] ?: DEFAULT_UPLOAD,
             uploadOnMobileData = p[UPLOAD_MOBILE] ?: true,
-            utp = p[UTP] ?: true,
+            fastSeek = p[FAST_SEEK] ?: true,
+            transport = transportOf(p[TRANSPORT], p[UTP]),
             subtitleScale = p[SUBTITLE_SCALE] ?: 1f,
             trackers = p[TRACKERS]?.lines()?.filter(String::isNotEmpty) ?: DEFAULT_TRACKERS,
         )
@@ -105,7 +114,8 @@ class SettingsStore(context: Context) {
     suspend fun setMobileData(on: Boolean) { store.edit { it[MOBILE] = on } }
     suspend fun setUpload(bytesPerSec: Long) { store.edit { it[UPLOAD] = bytesPerSec } }
     suspend fun setUploadOnMobileData(on: Boolean) { store.edit { it[UPLOAD_MOBILE] = on } }
-    suspend fun setUtp(on: Boolean) { store.edit { it[UTP] = on } }
+    suspend fun setFastSeek(on: Boolean) { store.edit { it[FAST_SEEK] = on } }
+    suspend fun setTransport(choice: Transport) { store.edit { it[TRANSPORT] = choice.name } }
     suspend fun setSubtitleScale(scale: Float) { store.edit { it[SUBTITLE_SCALE] = scale } }
     suspend fun setTrackers(list: List<String>) { store.edit { it[TRACKERS] = list.joinToString("\n") } }
     suspend fun resetTrackers() { store.edit { it -= TRACKERS } }
@@ -115,7 +125,10 @@ class SettingsStore(context: Context) {
         val MOBILE = booleanPreferencesKey("mobile_data")
         val UPLOAD = longPreferencesKey("upload_bytes_per_sec")
         val UPLOAD_MOBILE = booleanPreferencesKey("upload_on_mobile_data")
+        /** Version 1.0 had only this. */
         val UTP = booleanPreferencesKey("utp")
+        val TRANSPORT = stringPreferencesKey("transport")
+        val FAST_SEEK = booleanPreferencesKey("fast_seek")
         val SUBTITLE_SCALE = floatPreferencesKey("subtitle_scale")
         val TRACKERS = stringPreferencesKey("trackers")
     }

@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"net"
-	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -14,9 +13,6 @@ const (
 	handshakeLimit = 30 * time.Second
 	// Trackers get this long after the end to hear that we have stopped.
 	farewell = time.Second
-	// uTP is much slower than TCP here, since every packet passes through user space. A peer
-	// that accepts both would otherwise get whichever answers first.
-	utpDelay = time.Second
 	// The kernel grows TCP buffers by itself, up to a limit far above what an app may set, and
 	// stops doing so once an app sets one. UDP buffers stay at their small default unless set.
 	udpBuffer = 4 << 20
@@ -63,26 +59,27 @@ func (c tiedConn) SetDeadline(t time.Time) error {
 type peerDialer struct {
 	torrent.Dialer
 	bound
+	transport *transport
 }
 
 func (d peerDialer) Dial(ctx context.Context, addr string) (net.Conn, error) {
-	if strings.HasPrefix(d.DialerNetwork(), "udp") {
+	if wait := d.transport.delay(isUTP(d.DialerNetwork())); wait > 0 {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-d.ctx.Done():
 			return nil, d.ctx.Err()
-		case <-time.After(utpDelay):
+		case <-time.After(wait):
 		}
 	}
 	return d.dial(ctx, func(ctx context.Context) (net.Conn, error) { return d.Dialer.Dial(ctx, addr) })
 }
 
 // bindDialers replaces the dialers that DialForPeerConns would have added.
-func bindDialers(ctx context.Context, client *torrent.Client) {
+func bindDialers(ctx context.Context, client *torrent.Client, tr *transport) {
 	for _, l := range client.Listeners() {
 		if d, ok := l.(torrent.Dialer); ok {
-			client.AddDialer(peerDialer{d, bound{ctx}})
+			client.AddDialer(peerDialer{d, bound{ctx}, tr})
 		}
 	}
 }

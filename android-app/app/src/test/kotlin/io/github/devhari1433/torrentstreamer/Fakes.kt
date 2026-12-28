@@ -30,6 +30,7 @@ class FakeEngine : TorrentEngine {
     val policies = mutableListOf<MemoryPolicy>()
     val pressures = mutableListOf<Int>()
     var uploadLimit = 0L
+    val fastSeeks = mutableListOf<Boolean>()
     var events = Channel<EngineEvent>(Channel.UNLIMITED)
 
     /** Errors for the next calls to select. */
@@ -55,6 +56,7 @@ class FakeEngine : TorrentEngine {
     override suspend fun setNetwork(state: NetworkState) { networks += state }
     override suspend fun setMemoryPressure(level: Int) { pressures += level }
     override suspend fun setUploadLimit(bytesPerSec: Long) { uploadLimit = bytesPerSec }
+    override suspend fun setFastSeek(on: Boolean) { fastSeeks += on }
     override suspend fun stop() {
         calls += "stop"
         state.value = EngineState.IDLE
@@ -67,6 +69,7 @@ class FakePlayer : StreamPlayer {
     override var positionMs = 0L
     override var durationMs = 0L
     var loaded: String? = null
+    var reloads = 0
     override var playWhenReady = false
         set(value) {
             if (field == value) return
@@ -79,6 +82,8 @@ class FakePlayer : StreamPlayer {
         loaded = title
         this.positionMs = positionMs
     }
+
+    override fun reload() { reloads++ }
 
     override fun clear() {
         playWhenReady = false
