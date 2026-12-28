@@ -56,10 +56,11 @@ jobs:
         run: go mod tidy -diff
       - name: Tests with the race detector
         run: go test -race -v -timeout 20m -tags=nosqlite,noboltdb,nowebtorrent ./... 2>&1 | tee ../engine-tests.log | grep -E '^(---|ok|FAIL|panic|WARNING|    [a-z_]+\.go)'
-      - name: Throughput on a simulated 300 Mbit/s line
+      # Without the race detector, which slows both down and hides how much memory stays in use.
+      - name: Throughput on a simulated 300 Mbit/s line, and 500 films in a row
         run: |
-          go test -count=1 -v -run TestThroughput -tags=nosqlite,noboltdb,nowebtorrent ./internal/session 2>&1 | tee ../throughput.log
-          { echo '### Throughput (${{ matrix.arch }})'; grep -oP '(--- (PASS|FAIL): \K.*|throughput_test.go:\d+: \K.*)' ../throughput.log | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY"
+          go test -count=1 -v -run 'TestThroughput|TestManyFilmsLeaveNothing' -tags=nosqlite,noboltdb,nowebtorrent ./internal/session 2>&1 | tee ../throughput.log
+          { echo '### Throughput and leftovers (${{ matrix.arch }})'; grep -oP '(--- \K(PASS|FAIL): Test\w+(/[a-z]\w*)? .*|throughput_test.go:\d+: \K.*|faults_test.go:\d+: \Kafter.*)' ../throughput.log | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

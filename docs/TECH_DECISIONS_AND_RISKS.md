@@ -98,7 +98,7 @@ ARCHITECTURE section 6. Literal 2 to 5% plus 2% of an 80 GB file is 3.2 to 5.6 G
 
 ### D7. A patched copy of the torrent library
 
-In the first phone test films stopped again and again on a 300 Mbit/s line. The cause was in the library: it asked a peer for more only once everything it had asked for before had arrived. At 50 ms and 1 MiB pieces, one peer gave 17 MB/s in a simulation where 240 MB/s were possible. No setting changes that.
+In the first phone test films stopped again and again on a 300 Mbit/s line. The cause was in the library: it asked a peer for more only once everything it had asked for before had arrived. At 50 ms and 1 MiB pieces, one peer gave 17 MB/s in a simulation; with the change it gives 146 MB/s. No setting changes that.
 
 The engine therefore builds from a copy in `go-engine/third_party/torrent` with the changes that `PATCHES.md` there lists. `scripts/torrent-library.sh check` runs in CI and proves that the copy is upstream plus `torrent.patch`, and nothing else. Cost: an update of the library means applying the patch again. The licence (MPL-2.0) asks for the changed files to be public, which they are here.
 

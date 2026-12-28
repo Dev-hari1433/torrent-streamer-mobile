@@ -213,7 +213,8 @@ zero_trace() {
   done
   sleep 2
   after=$(stored)
-  echo "stored: $(awk '{ n += $1 } END { print n + 0 }' <<<"$after") bytes, all of them settings"
+  echo 'stored after all films:'
+  sed "s|$data/||; s|^|  |" <<<"$after"
   [ "$before" = "$after" ] || { diff <(echo "$before") <(echo "$after") >&2; return 1; }
 }
 

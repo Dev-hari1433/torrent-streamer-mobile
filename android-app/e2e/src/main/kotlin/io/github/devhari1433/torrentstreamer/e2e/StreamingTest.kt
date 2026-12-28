@@ -55,6 +55,8 @@ class StreamingTest {
 
     @After
     fun finish() {
+        // After a failure a finger may still be down, and no touch would work in the next test.
+        held?.up()
         shot("end-${SystemClock.uptimeMillis()}")
         device.setOrientationNatural()
         device.unfreezeRotation()
@@ -112,6 +114,9 @@ class StreamingTest {
         shot("subtitles")
         press("Audio and subtitles")
         tap(By.text("Large"))
+        // On a phone on its side this is below the edge of the screen.
+        val sheet = find(By.res("tracks")).visibleBounds
+        device.swipe(sheet.centerX(), sheet.bottom - sheet.height() / 5, sheet.centerX(), sheet.top + sheet.height() / 5, 20)
         repeat(2) { tap(By.desc("2 seconds later")) }
         find(By.text("4 s later"))
         shot("tracks")
@@ -228,17 +233,17 @@ class StreamingTest {
     fun e_gestures() {
         view(argument("film"))
         awaitPlaying()
-        await("the controls did not hide", 10_000) { !device.hasObject(By.res("seek")) }
+        awaitHiddenControls()
 
         // Twice on the right goes on by ten seconds, and each further tap by ten more.
         var before = position()
-        await("the controls did not hide", 10_000) { !device.hasObject(By.res("seek")) }
+        awaitHiddenControls()
         taps(0.85f, 4)
         find(By.res("seconds"), 2_000)
         shot("double-tap")
         awaitPosition(before + 28_000..before + 60_000)
         before = position()
-        await("the controls did not hide", 10_000) { !device.hasObject(By.res("seek")) }
+        awaitHiddenControls()
         taps(0.15f, 2)
         awaitPosition(before - 12_000..before + 3_000)
 
@@ -402,8 +407,11 @@ class StreamingTest {
 
     private fun isPlaying(): Boolean = playback().contains(Regex("""state=(PLAYING\()?3"""))
     private fun speed(): Float? = Regex("""speed=([\d.]+)""").find(playback())?.groupValues?.get(1)?.toFloat()
-    private fun isSmall(): Boolean = shell("dumpsys activity activities").lineSequence()
-        .any { APP in it && "pinned" in it } || shell("am stack list").contains(Regex("""(?s)(pinned|Stack id=4 )[^=]*$APP"""))
+    /** Before Android 9 the small window is known only by the number of its stack. */
+    private fun isSmall(): Boolean =
+        shell("am stack list").split(Regex("(?=(Stack|RootTask) id=)")).any {
+            APP in it && (it.startsWith("Stack id=4 ") || "pinned" in it)
+        }
 
     /** What the window asks for, or null if it leaves the brightness to the phone. */
     private fun brightness(): Float? = shell("dumpsys window windows")
@@ -462,13 +470,17 @@ class StreamingTest {
         }
     }
 
+    private var held: Finger? = null
+
     private inner class Finger {
         private var downTime = 0L
         private var where = PointF()
 
         fun down(x: Float, y: Float) {
+            awaitHiddenControls()
             downTime = SystemClock.uptimeMillis()
             where = at(x, y)
+            held = this
             inject(MotionEvent.ACTION_DOWN, listOf(where), downTime, downTime)
         }
 
@@ -481,10 +493,14 @@ class StreamingTest {
             }
         }
 
-        fun up() = inject(MotionEvent.ACTION_UP, listOf(where), downTime, SystemClock.uptimeMillis())
+        fun up() {
+            held = null
+            inject(MotionEvent.ACTION_UP, listOf(where), downTime, SystemClock.uptimeMillis())
+        }
     }
 
     private fun pinch(open: Boolean) {
+        awaitHiddenControls()
         val second = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
         fun fingers(i: Int): List<PointF> {
             val apart = (if (open) i else 20 - i) * 0.01f + 0.08f
@@ -500,6 +516,9 @@ class StreamingTest {
     }
 
     // Helpers
+
+    /** Otherwise a gesture could begin on a button. */
+    private fun awaitHiddenControls() = await("the controls did not hide", 10_000) { !device.hasObject(By.res("seek")) }
 
     private fun textOf(view: UiObject2): String = try {
         view.text.orEmpty()

@@ -98,7 +98,6 @@
     <string name="rewind">Back 10 seconds</string>
     <string name="forward">Forward 10 seconds</string>
     <string name="next_episode">Next episode</string>
-    <string name="next_episode_name">Next: %1$s</string>
     <string name="replay">Watch again</string>
     <string name="position">Position</string>
     <string name="position_of">%1$s of %2$s</string>

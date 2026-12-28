@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,7 +108,7 @@ fun PlayerScreen(
     val ui = rememberPlayerUi(player).let { it.copy(buffering = lasting(it.buffering)) }
     val telemetry by controller.telemetry.collectAsStateWithLifecycle()
     var aspect by rememberSaveable { mutableStateOf(Aspect.FIT) }
-    var zoom by rememberSaveable { mutableStateOf(1f) }
+    var zoom by rememberSaveable { mutableFloatStateOf(1f) }
     var controls by rememberSaveable { mutableStateOf(true) }
     var locked by rememberSaveable { mutableStateOf(false) }
     var panel by rememberSaveable { mutableStateOf(Panel.NONE) }
@@ -257,7 +258,7 @@ private fun GestureLayer(
     val brightness = remember(activity) { WindowBrightness(activity) }
     val volume = remember(activity) { MediaVolume(activity) }
     val haptics = LocalHapticFeedback.current
-    var screen by remember { mutableStateOf(0f) }
+    var screen by remember { mutableFloatStateOf(0f) }
     val now by rememberUpdatedState(GestureInput(ui, picture, controls, enabled, screen))
     DisposableEffect(brightness) { onDispose(brightness::restore) }
     val gestures = remember(player, hud) {
@@ -288,7 +289,7 @@ private fun GestureLayer(
             }
 
             override fun onHold() {
-                if (!now.enabled || !player.isPlaying) return
+                if (!now.enabled || !player.playWhenReady) return
                 normalSpeed = player.playbackParameters.speed
                 player.setPlaybackSpeed(HOLD_SPEED)
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
