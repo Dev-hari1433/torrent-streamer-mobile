@@ -64,6 +64,7 @@ type Store struct {
 
 	changes   chan struct{}
 	discarded atomic.Int64
+	failed    atomic.Int64 // failed writes since the last one that worked
 	maxUsed   int
 }
 
@@ -108,6 +109,7 @@ func (s *Store) Activate(plan Plan, cacheDir string) error {
 		s.slots[i] = slot{piece: -1, present: make([]uint64, words)}
 	}
 	s.maxUsed = 0
+	s.failed.Store(0)
 	s.capacity.Store(int64(plan.Slots-plan.Trailing) * plan.PieceLength)
 	return nil
 }
@@ -385,6 +387,13 @@ func (sl *slot) mark(off, n, pieceLen int64) {
 	}
 }
 
+// Broken reports that the storage takes nothing any more, as when other apps have filled
+// it. Going on would download the same pieces again and again.
+func (s *Store) Broken() bool { return s.failed.Load() >= maxFailedWrites }
+
+// 1 MiB of chunks. A single failure can be over at once.
+const maxFailedWrites = 64
+
 // piece implements storage.PieceImpl.
 type piece struct {
 	s     *Store
@@ -409,6 +418,11 @@ func (p piece) WriteAt(b []byte, off int64) (int, error) {
 	s.mu.Unlock()
 
 	err := back.writeAt(b, i, off)
+	if err != nil {
+		s.failed.Add(1)
+	} else {
+		s.failed.Store(0)
+	}
 	stored := unpin(func(sl *slot) {
 		if err == nil {
 			sl.mark(off, int64(len(b)), p.len)

@@ -39,6 +39,10 @@ func (s *Session) monitor() {
 			// Moves requests that are late, or wait in a slow peer's queue, to faster peers.
 			s.t.HurryRequests()
 		case <-check.C:
+			if s.store.Broken() {
+				s.fail(NoSpace)
+				return
+			}
 			s.checkPeers(&slow)
 			if s.t.Stats().ActivePeers > 0 {
 				alone, toldAlone = 0, false

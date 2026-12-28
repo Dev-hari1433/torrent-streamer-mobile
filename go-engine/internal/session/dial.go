@@ -38,13 +38,21 @@ func (b bound) dial(ctx context.Context, dial func(context.Context) (net.Conn, e
 		_ = tcp.SetLinger(0) // As the library does, which does not see the type any more.
 	}
 	release := context.AfterFunc(b.ctx, func() { conn.Close() })
-	time.AfterFunc(handshakeLimit, func() { release() })
-	return tiedConn{conn}, nil
+	timer := time.AfterFunc(handshakeLimit, func() { release() })
+	return tiedConn{conn, func() { release(); timer.Stop() }}, nil
 }
 
 // tiedConn may be closed at any time. The library panics if it cannot set the deadline for
 // a handshake; without the error it finds out at the first read.
-type tiedConn struct{ net.Conn }
+type tiedConn struct {
+	net.Conn
+	untie func() // Without it a closed connection stays in memory for handshakeLimit.
+}
+
+func (c tiedConn) Close() error {
+	c.untie()
+	return c.Conn.Close()
+}
 
 func (c tiedConn) SetDeadline(t time.Time) error {
 	_ = c.Conn.SetDeadline(t)
