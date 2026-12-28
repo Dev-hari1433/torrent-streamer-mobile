@@ -15,10 +15,33 @@ android {
         applicationId = "io.github.devhari1433.torrentstreamer"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+        versionCode = 2
+        versionName = "1.0.0"
+    }
+
+    // One small APK for phones, and one that also has the libraries for PCs and emulators.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
+        }
+    }
+
+    packaging {
+        // The decoder also comes for 32 bits, which the engine does not support. With it
+        // Android would install the app on phones where it cannot start.
+        jniLibs.excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**")
+    }
+
+    val releaseKey = providers.environmentVariable("KEYSTORE_FILE").orNull
+    if (releaseKey != null) {
+        signingConfigs.create("release") {
+            storeFile = file(releaseKey)
+            storePassword = providers.environmentVariable("KEYSTORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("KEY_ALIAS").get()
+            keyPassword = providers.environmentVariable("KEY_PASSWORD").get()
         }
     }
 
@@ -27,8 +50,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // For tests only. Milestone P3.5 adds the real signing key.
-            signingConfig = signingConfigs.getByName("debug")
+            // Only the release workflow has the real key. Other builds are for tests.
+            signingConfig = signingConfigs.getByName(if (releaseKey != null) "release" else "debug")
         }
     }
 
@@ -75,6 +98,9 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.ui)
     implementation(libs.media3.ffmpeg)
+    constraints {
+        implementation(libs.guava) { because("the version that Media3 asks for has GHSA-xxph-c9ww-hj94") }
+    }
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

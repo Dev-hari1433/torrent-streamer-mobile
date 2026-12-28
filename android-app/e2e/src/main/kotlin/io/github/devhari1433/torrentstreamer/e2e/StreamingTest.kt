@@ -2,12 +2,16 @@ package io.github.devhari1433.torrentstreamer.e2e
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.PointF
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -68,6 +72,16 @@ class StreamingTest {
         tap(By.res("settings"))
         find(By.text("Upload limit"))
         shot("settings")
+        repeat(3) { scrollDown() }
+        shot("settings-end")
+        tap(By.res("open-licences"))
+        find(By.textContains("GNU General Public License"))
+        shot("licences")
+        tap(By.textStartsWith("Jellyfin FFmpeg"))
+        find(By.textContains("GNU GENERAL PUBLIC LICENSE"))
+        shot("licence-text")
+        repeat(2) { tap(By.res("back")) }
+        find(By.text("Upload limit"))
         tap(By.res("back"))
         // Not a magnet link.
         view("magnet:?dn=nothing")
@@ -83,19 +97,28 @@ class StreamingTest {
         assertPictureMoves()
 
         for (track in listOf("Track-EAC3", "Track-DTS", "Track-TrueHD", "Track-AC3")) {
-            menu("Audio", By.textContains(track))
+            track(By.textContains(track))
             assertAdvances("sound track $track")
         }
         // Choosing this one would hang the player.
-        onControls { device.findObject(By.descStartsWith("Audio"))?.click() }
+        press("Audio and subtitles")
         val stereo = find(By.textStartsWith("Track-Stereo-TrueHD")).text
         assertTrue(stereo, stereo.endsWith("(not supported)"))
         device.pressBack()
 
-        menu("Subtitles", By.textContains("Film.en.srt"))
+        track(By.textContains("Film.en.srt"))
         assertAdvances("external subtitles")
         Thread.sleep(2_000)
         shot("subtitles")
+        press("Audio and subtitles")
+        tap(By.text("Large"))
+        repeat(2) { tap(By.desc("2 seconds later")) }
+        find(By.text("4 s later"))
+        shot("tracks")
+        device.pressBack()
+        assertAdvances("moved subtitles")
+        Thread.sleep(2_000)
+        shot("subtitles-moved")
 
         // Out of the buffer in both directions.
         seek(0.8)
@@ -108,7 +131,7 @@ class StreamingTest {
         menu("Speed", By.text("1×"))
         menu("Picture size", By.text("Fill and crop"))
 
-        press("Live statistics")
+        onControls { device.findObject(By.res("swarm"))?.click() }
         find(By.text("Video needs"))
         find(By.text("RAM"))
         shot("stats")
@@ -117,8 +140,7 @@ class StreamingTest {
             Log.i("StreamingTest", device.findObjects(By.clazz("android.widget.TextView")).joinToString(transform = ::textOf))
             Thread.sleep(2_000)
         }
-        val x = device.displayWidth / 2
-        repeat(2) { device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 4, 20) }
+        repeat(2) { scrollDown() }
         find(By.text("Pieces"))
         shot("stats-map")
         device.pressBack()
@@ -133,8 +155,11 @@ class StreamingTest {
 
         device.pressHome()
         Thread.sleep(6_000)
-        assertTrue("not playing in the background", isPlaying())
+        assertTrue("not playing in the small window", isPlaying())
+        assertTrue("no small window", isSmall())
+        shot("small-window")
         view(null)
+        await("the small window did not grow", 10_000) { !isSmall() }
         assertTrue("background play restarted the film", position() >= before + 5_000)
         assertPictureMoves()
 
@@ -154,6 +179,14 @@ class StreamingTest {
         tap(By.text("Show.S01E01.mp4"))
         awaitPlaying()
         assertPictureMoves()
+
+        // The end offers the next episode.
+        seek(0.98)
+        find(By.res("next"))
+        shot("next-episode")
+        tap(By.text("Play now"))
+        awaitPlaying()
+        onControls { device.findObject(By.text("Show.S01E02")) }
 
         chooseFile("Show.S02E01.Profile7.mp4")
         awaitPlaying()
@@ -190,6 +223,105 @@ class StreamingTest {
         awaitPosition(185_000L..220_000L)
     }
 
+    /** Everything that fingers do on the picture. */
+    @Test
+    fun e_gestures() {
+        view(argument("film"))
+        awaitPlaying()
+        await("the controls did not hide", 10_000) { !device.hasObject(By.res("seek")) }
+
+        // Twice on the right goes on by ten seconds, and each further tap by ten more.
+        var before = position()
+        await("the controls did not hide", 10_000) { !device.hasObject(By.res("seek")) }
+        taps(0.85f, 4)
+        find(By.res("seconds"), 2_000)
+        shot("double-tap")
+        awaitPosition(before + 28_000..before + 60_000)
+        before = position()
+        await("the controls did not hide", 10_000) { !device.hasObject(By.res("seek")) }
+        taps(0.15f, 2)
+        awaitPosition(before - 12_000..before + 3_000)
+
+        // Holding doubles the speed for as long as the finger is down.
+        val finger = Finger()
+        finger.down(0.5f, 0.4f)
+        await("no double speed", 5_000) { speed() == 2f }
+        shot("hold")
+        finger.up()
+        await("the speed did not go back", 5_000) { speed() == 1f }
+
+        // The left side changes this window only, and the right side the phone.
+        assertTrue("a brightness is set already", brightness() == null)
+        finger.down(0.2f, 0.7f)
+        finger.move(0.2f, 0.3f)
+        shot("brightness")
+        finger.up()
+        await("the brightness did not change", 5_000) { (brightness() ?: 0f) > 0f }
+        val audio = instrumentation.targetContext.getSystemService(AudioManager::class.java)
+        finger.down(0.8f, 0.1f)
+        finger.move(0.8f, 0.9f)
+        shot("volume")
+        finger.up()
+        await("the volume did not fall", 5_000) { audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 }
+        finger.down(0.8f, 0.8f)
+        finger.move(0.8f, 0.5f)
+        finger.up()
+        await("the volume did not rise", 5_000) { audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0 }
+
+        // Nothing is loaded before the finger lifts.
+        seek(0.1)
+        awaitPosition(18_000L..70_000L)
+        before = position()
+        finger.down(0.2f, 0.5f)
+        finger.move(0.8f, 0.5f)
+        find(By.res("scrub"), 5_000)
+        shot("scrub")
+        finger.up()
+        awaitPosition(before + 40_000..before + 75_000)
+
+        pinch(open = true)
+        shot("zoomed")
+        assertPictureMoves()
+        pinch(open = false)
+
+        press("Lock")
+        shot("locked")
+        await("the lock did not hide the controls", 10_000) { !device.hasObject(By.res("unlock")) }
+        taps(0.85f, 1)
+        find(By.res("unlock"))
+        assertTrue("the controls work although the screen is locked", !device.hasObject(By.res("seek")))
+        device.pressBack()
+        assertTrue("back stopped a locked film", isPlaying())
+        tap(By.res("unlock"))
+        assertAdvances("unlocking")
+
+        press("Stop")
+        find(By.res("paste"))
+        await("the brightness stayed after the film", 5_000) { brightness() == null }
+    }
+
+    /** Closing the small window is a stop, with nothing left. */
+    @Test
+    fun f_closeSmallWindow() {
+        view(argument("film"))
+        awaitPlaying()
+        press("Small window")
+        await("no small window", 15_000) { isSmall() }
+        Thread.sleep(2_000)
+        assertTrue("the small window does not play", isPlaying())
+        repeat(5) {
+            // The first touch shows its buttons.
+            val window = device.findObject(By.pkg(APP))?.visibleBounds ?: return@repeat
+            device.click(window.centerX(), window.centerY())
+            device.wait(Until.findObject(By.res("com.android.systemui", "dismiss")), 3_000)?.click()
+            Thread.sleep(1_000)
+        }
+        shot("closed")
+        await("the film goes on after its window was closed", 15_000) {
+            !isPlaying() && "PlaybackService" !in shell("dumpsys activity services $APP").substringBefore("Connection bindings")
+        }
+    }
+
     // The app
 
     private fun launch() = view(null)
@@ -205,13 +337,26 @@ class StreamingTest {
         assertTrue("the app did not open", device.wait(Until.hasObject(By.pkg(APP)), 20_000))
     }
 
+    private fun scrollDown() {
+        val x = device.displayWidth / 2
+        device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 4, 20)
+    }
+
     private fun chooseFile(name: String) {
-        press("Other files")
+        press("Episodes")
         tap(By.text(name))
     }
 
     private fun press(button: String) {
         onControls { device.findObject(By.desc(button))?.click() }
+    }
+
+    /** Chooses a sound track or subtitles. */
+    private fun track(choice: BySelector) {
+        press("Audio and subtitles")
+        tap(choice)
+        device.pressBack()
+        assertTrue("the list did not close", device.wait(Until.gone(By.res("tracks")), 10_000))
     }
 
     private fun menu(name: String, choice: BySelector) {
@@ -220,13 +365,13 @@ class StreamingTest {
     }
 
     /**
-     * Shows the controls and uses them. They hide after four seconds, which can happen at any
+     * Shows the controls and uses them. They hide after three seconds, which can happen at any
      * point, so it tries again until [use] gives a result.
      */
     private fun <T : Any> onControls(use: () -> T?): T {
         repeat(10) {
             if (!device.hasObject(By.res("seek"))) {
-                device.click(device.displayWidth / 5, device.displayHeight / 3)
+                device.click(device.displayWidth / 2, device.displayHeight / 4)
                 device.wait(Until.hasObject(By.res("seek")), 2_000)
             }
             try {
@@ -252,8 +397,18 @@ class StreamingTest {
         return parts.fold(0L) { sum, n -> sum * 60 + n } * 1000
     }
 
-    private fun isPlaying(): Boolean = shell("dumpsys media_session").substringAfter("package=$APP", "")
-        .lineSequence().firstOrNull { "state=PlaybackState" in it }.orEmpty().contains(Regex("""state=(PLAYING\()?3"""))
+    private fun playback(): String = shell("dumpsys media_session").substringAfter("package=$APP", "")
+        .lineSequence().firstOrNull { "state=PlaybackState" in it }.orEmpty()
+
+    private fun isPlaying(): Boolean = playback().contains(Regex("""state=(PLAYING\()?3"""))
+    private fun speed(): Float? = Regex("""speed=([\d.]+)""").find(playback())?.groupValues?.get(1)?.toFloat()
+    private fun isSmall(): Boolean = shell("dumpsys activity activities").lineSequence()
+        .any { APP in it && "pinned" in it } || shell("am stack list").contains(Regex("""(?s)(pinned|Stack id=4 )[^=]*$APP"""))
+
+    /** What the window asks for, or null if it leaves the brightness to the phone. */
+    private fun brightness(): Float? = shell("dumpsys window windows")
+        .split("Window #").firstOrNull { "$APP/" in it.lineSequence().first() }
+        ?.let { Regex("""sbrt=([\d.]+)""").find(it) }?.groupValues?.get(1)?.toFloat()
 
     private fun awaitPlaying() = await("playback did not start", 60_000) { isPlaying() }
 
@@ -282,6 +437,66 @@ class StreamingTest {
         val screen = instrumentation.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
         val small = Bitmap.createScaledBitmap(screen, 160, 90, false)
         return IntArray(160 * 90).also { small.getPixels(it, 0, 160, 0, 0, 160, 90) }
+    }
+
+    // Fingers. The events carry their own time, so that a slow emulator makes no difference.
+
+    private fun inject(action: Int, points: List<PointF>, downTime: Long, time: Long) {
+        val ids = Array(points.size) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        val at = Array(points.size) { i ->
+            MotionEvent.PointerCoords().apply { x = points[i].x; y = points[i].y; pressure = 1f; size = 1f }
+        }
+        val event = MotionEvent.obtain(downTime, time, action, points.size, ids, at, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        assertTrue("touch was refused", instrumentation.uiAutomation.injectInputEvent(event, true))
+        event.recycle()
+    }
+
+    private fun at(x: Float, y: Float) = PointF(x * device.displayWidth, y * device.displayHeight)
+
+    private fun taps(x: Float, count: Int) {
+        val point = listOf(at(x, 0.4f))
+        val start = SystemClock.uptimeMillis() - 200L * count
+        for (i in 0 until count) {
+            inject(MotionEvent.ACTION_DOWN, point, start + 200 * i, start + 200 * i)
+            inject(MotionEvent.ACTION_UP, point, start + 200 * i, start + 200 * i + 50)
+        }
+    }
+
+    private inner class Finger {
+        private var downTime = 0L
+        private var where = PointF()
+
+        fun down(x: Float, y: Float) {
+            downTime = SystemClock.uptimeMillis()
+            where = at(x, y)
+            inject(MotionEvent.ACTION_DOWN, listOf(where), downTime, downTime)
+        }
+
+        fun move(x: Float, y: Float) {
+            val from = where
+            where = at(x, y)
+            for (i in 1..20) {
+                val point = PointF(from.x + (where.x - from.x) * i / 20, from.y + (where.y - from.y) * i / 20)
+                inject(MotionEvent.ACTION_MOVE, listOf(point), downTime, SystemClock.uptimeMillis())
+            }
+        }
+
+        fun up() = inject(MotionEvent.ACTION_UP, listOf(where), downTime, SystemClock.uptimeMillis())
+    }
+
+    private fun pinch(open: Boolean) {
+        val second = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        fun fingers(i: Int): List<PointF> {
+            val apart = (if (open) i else 20 - i) * 0.01f + 0.08f
+            return listOf(at(0.5f - apart, 0.5f), at(0.5f + apart, 0.5f))
+        }
+        val downTime = SystemClock.uptimeMillis()
+        inject(MotionEvent.ACTION_DOWN, fingers(0).take(1), downTime, downTime)
+        inject(second, fingers(0), downTime, SystemClock.uptimeMillis())
+        for (i in 1..20) inject(MotionEvent.ACTION_MOVE, fingers(i), downTime, SystemClock.uptimeMillis())
+        shot(if (open) "pinch-open" else "pinch-close")
+        inject(second - MotionEvent.ACTION_POINTER_DOWN + MotionEvent.ACTION_POINTER_UP, fingers(20), downTime, SystemClock.uptimeMillis())
+        inject(MotionEvent.ACTION_UP, fingers(20).take(1), downTime, SystemClock.uptimeMillis())
     }
 
     // Helpers

@@ -303,13 +303,18 @@ class StreamControllerTest {
     }
 
     @Test
-    fun `high upload limits apply on wifi only`() = test {
-        settings.value = Settings(uploadBytesPerSec = 2048 * 1024)
+    fun `uploads pause on mobile data unless the user wants them`() = test {
+        settings.value = Settings(uploadBytesPerSec = 2048 * 1024, mobileData = true)
         runCurrent()
         assertEquals(2048L * 1024, engine.uploadLimit)
+        assertEquals(false, engine.networks.last().uploadPaused)
         connection.value = cellular
         runCurrent()
-        assertEquals(256L * 1024, engine.uploadLimit)
+        assertEquals(true, engine.networks.last().uploadPaused)
+        settings.value = settings.value.copy(uploadOnMobileData = true)
+        runCurrent()
+        assertEquals(false, engine.networks.last().uploadPaused)
+        assertEquals(2048L * 1024, engine.uploadLimit)
     }
 
     // Memory

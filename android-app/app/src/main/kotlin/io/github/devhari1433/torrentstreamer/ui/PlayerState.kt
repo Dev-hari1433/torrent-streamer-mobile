@@ -4,9 +4,8 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.LongState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -17,6 +16,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import io.github.devhari1433.torrentstreamer.playback.AUDIO_STEREO_TRUEHD
+import io.github.devhari1433.torrentstreamer.playback.EXTERNAL_SUBTITLE
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -25,7 +25,8 @@ data class PlayerUi(
     val buffering: Boolean = false,
     val durationMs: Long = 0,
     val speed: Float = 1f,
-    val landscape: Boolean = false,
+    /** Width divided by height, or zero before the first picture. */
+    val aspect: Float = 0f,
     val tracks: Tracks = Tracks.EMPTY,
 )
 
@@ -34,7 +35,7 @@ private fun Player.snapshot() = PlayerUi(
     buffering = playbackState == Player.STATE_BUFFERING,
     durationMs = duration.coerceAtLeast(0),
     speed = playbackParameters.speed,
-    landscape = videoSize.width * videoSize.pixelWidthHeightRatio > videoSize.height,
+    aspect = videoSize.run { if (height == 0) 0f else width * pixelWidthHeightRatio / height },
     tracks = currentTracks,
 )
 
@@ -54,13 +55,17 @@ fun rememberPlayerUi(player: Player): PlayerUi {
     return ui
 }
 
+/** The film can be ready up to [bufferedMs] in the player, and further in the engine. */
+data class Position(val ms: Long = 0, val bufferedMs: Long = 0)
+
 /** The position, read twice a second while the controls are visible. */
 @Composable
-fun rememberPosition(player: Player): LongState {
-    val position = remember(player) { mutableLongStateOf(player.currentPosition) }
+fun rememberPosition(player: Player): State<Position> {
+    fun read() = Position(player.currentPosition, player.bufferedPosition)
+    val position = remember(player) { mutableStateOf(read()) }
     LaunchedEffect(player) {
         while (true) {
-            position.longValue = player.currentPosition
+            position.value = read()
             delay(500)
         }
     }
@@ -68,7 +73,7 @@ fun rememberPosition(player: Player): LongState {
 }
 
 /** One entry of the audio or subtitle menu. */
-class TrackChoice(val label: String, val supported: Boolean, val selected: Boolean, val apply: (Player) -> Unit)
+class TrackChoice(val label: String, val supported: Boolean, val selected: Boolean, val external: Boolean, val apply: (Player) -> Unit)
 
 @OptIn(UnstableApi::class)
 fun trackChoices(tracks: Tracks, type: Int): List<TrackChoice> =
@@ -78,6 +83,7 @@ fun trackChoices(tracks: Tracks, type: Int): List<TrackChoice> =
                 label = trackLabel(group.getTrackFormat(i)),
                 supported = group.isTrackSupported(i, true),
                 selected = group.isTrackSelected(i),
+                external = group.getTrackFormat(i).id.orEmpty().contains(EXTERNAL_SUBTITLE),
             ) { player ->
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(type, false)

@@ -1,6 +1,7 @@
 package io.github.devhari1433.torrentstreamer
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,10 +9,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
 import io.github.devhari1433.torrentstreamer.ui.AppScreen
 import io.github.devhari1433.torrentstreamer.ui.AppTheme
 
 class MainActivity : ComponentActivity() {
+    private var leftSmallWindow = false
     private val model: AppViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,6 +29,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handle(intent)
+    }
+
+    /** Closing the small window ends the film. Going back to the full screen does not. */
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        leftSmallWindow = !isInPictureInPictureMode
+        // Android stops the activity before this call or after it.
+        if (leftSmallWindow && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.stop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        leftSmallWindow = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (leftSmallWindow) model.stop()
     }
 
     private fun handle(intent: Intent) {

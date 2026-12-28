@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
-import io.github.devhari1433.torrentstreamer.data.DEFAULT_UPLOAD
 import io.github.devhari1433.torrentstreamer.data.Settings
 import io.github.devhari1433.torrentstreamer.engine.NetworkState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,14 +28,10 @@ fun Connection.toEngine(settings: Settings, allowedOnce: Boolean) = NetworkState
     connected = connected,
     metered = costly,
     downloadsAllowed = !costly || settings.mobileData || allowedOnce,
+    uploadPaused = costly && !settings.uploadOnMobileData,
     interfaceName = interfaceName,
     generation = generation,
 )
-
-/** The presets above the default are for networks without a data limit. */
-fun uploadLimit(settings: Settings, connection: Connection): Long =
-    if (connection.costly) minOf(settings.uploadBytesPerSec, DEFAULT_UPLOAD)
-    else settings.uploadBytesPerSec
 
 /** Combines the callbacks of the platform into one [Connection]. */
 class ConnectionTracker {

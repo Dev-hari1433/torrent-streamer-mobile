@@ -54,13 +54,14 @@ fun AppScreen(model: AppViewModel) {
         when {
             !current.noticeAccepted -> FirstRunScreen { scope.launch { model.store.acceptNotice() } }
             bound == null -> Unit
-            else -> StreamScreens(model, bound)
+            else -> StreamScreens(model, bound, current.subtitleScale)
         }
     }
 }
 
 @Composable
-private fun StreamScreens(model: AppViewModel, service: PlaybackService.LocalBinder) {
+private fun StreamScreens(model: AppViewModel, service: PlaybackService.LocalBinder, subtitleScale: Float) {
+    val scope = rememberCoroutineScope()
     val controller = service.controller
     val state by controller.state.collectAsStateWithLifecycle()
     var inSettings by rememberSaveable { mutableStateOf(false) }
@@ -76,7 +77,9 @@ private fun StreamScreens(model: AppViewModel, service: PlaybackService.LocalBin
             BackHandler(onBack = controller::cancelChoosing)
             FilePickerScreen(state.metadata, stage.current, controller::select, controller::cancelChoosing)
         }
-        is Stage.Playing -> PlayerScreen(service, state, stage)
+        is Stage.Playing -> PlayerScreen(service, state, stage, subtitleScale) {
+            scope.launch { model.store.setSubtitleScale(it) }
+        }
         is Stage.Failed -> FailureScreen(stage, controller::retry, controller::stop)
     }
     val active = state.stage !is Stage.Idle && state.stage !is Stage.Failed

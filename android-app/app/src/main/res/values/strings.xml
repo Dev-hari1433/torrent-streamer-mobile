@@ -67,6 +67,13 @@
     <string name="stats_peers">Connected</string>
     <string name="stats_seeders">With whole file</string>
     <string name="stats_known">Known</string>
+    <string name="stats_transport">TCP and uTP</string>
+    <string name="stats_active">Sending now</string>
+    <string name="stats_choked">Making us wait</string>
+    <string name="stats_wait">Longest wait for a piece</string>
+    <string name="stats_wait_value">%1$d ms</string>
+    <string name="stats_fill">Cache fills at</string>
+    <string name="stats_pair">%1$d and %2$d</string>
     <string name="stats_prebuffer">Start buffer</string>
     <string name="stats_ahead">Ready ahead</string>
     <string name="stats_ahead_time">%1$d MB, %2$d s</string>
@@ -108,6 +115,36 @@
     <string name="aspect_stretch">Stretch</string>
     <string name="show_controls">Show controls</string>
     <string name="hide_controls">Hide controls</string>
+    <string name="aspect_free">Zoom</string>
+    <string name="seek_forward">%1$d seconds</string>
+    <string name="seek_back">%1$d seconds back</string>
+    <string name="hold_speed">2× speed »</string>
+    <string name="brightness">Brightness</string>
+    <string name="volume">Volume</string>
+    <string name="lock">Lock</string>
+    <string name="unlock">Unlock</string>
+    <string name="locked">Screen locked</string>
+    <string name="show_unlock">Screen locked. Show the unlock button</string>
+    <string name="shrink">Small window</string>
+    <string name="swarm">%1$s, %2$d people connected, buffered in %3$s. Live statistics</string>
+    <string name="next_in">Next episode in %1$d s</string>
+    <string name="next_title">Next episode</string>
+    <string name="next_play">Play now</string>
+    <string name="next_dismiss">Not now</string>
+    <string name="episode_line">Season %1$d, episode %2$d</string>
+    <string name="tracks">Audio and subtitles</string>
+    <string name="subtitle_size">Subtitle size</string>
+    <string name="subtitle_small">Small</string>
+    <string name="subtitle_normal">Normal</string>
+    <string name="subtitle_large">Large</string>
+    <string name="subtitle_huge">Extra large</string>
+    <string name="subtitle_sync">Subtitle timing</string>
+    <string name="subtitle_sync_hint">For subtitles from a separate file.</string>
+    <string name="subtitle_earlier">2 seconds earlier</string>
+    <string name="subtitle_later">2 seconds later</string>
+    <string name="subtitle_in_time">As in the file</string>
+    <string name="subtitle_shifted_later">%1$d s later</string>
+    <string name="subtitle_shifted_earlier">%1$d s earlier</string>
 
     <string name="failed_title">This cannot be played</string>
     <string name="fail_bad_input">The link or torrent file is damaged.</string>
@@ -126,9 +163,14 @@
     <string name="close">Close</string>
 
     <string name="upload_title">Upload limit</string>
-    <string name="upload_text">Sharing back keeps torrents alive. On mobile data the limit is never above 256 KB/s.</string>
+    <string name="upload_text">While you watch, the app gives checked pieces from its temporary cache back to others. Most sharers send more to people who do, so a low limit can make films slower.</string>
     <string name="upload_kb">%1$d KB/s</string>
     <string name="upload_mb">%1$d MB/s</string>
+    <string name="upload_unlimited">No limit</string>
+    <string name="upload_mobile">Upload on mobile data</string>
+    <string name="upload_mobile_text">When off, the app only downloads on mobile data and limited Wi-Fi.</string>
+    <string name="utp_title">Use uTP</string>
+    <string name="utp_text">Reaches sharers that TCP cannot. TCP always goes first. Turn this off if your router becomes slow. Applies to the next stream.</string>
     <string name="mobile_setting">Always allow mobile data</string>
     <string name="mobile_setting_text">When off, the app asks for each stream.</string>
     <string name="trackers_title">Extra trackers</string>
@@ -141,4 +183,8 @@
     <string name="trackers_reset">Restore defaults</string>
     <string name="about_title">About</string>
     <string name="about_text">Version %1$s. Free software under GPL-3.0. Source: github.com/Dev-hari1433/torrent-streamer-mobile</string>
+    <string name="licences_title">Open-source licences and legal notice</string>
+    <string name="licences_app">This app is free software under the GNU General Public License, version 3. You may use, study, share and change it on those terms. The code written for this app is also available under the MIT licence.</string>
+    <string name="licences_offer">The complete source code of this version, with the scripts that build it, is attached to its release at github.com/Dev-hari1433/torrent-streamer-mobile/releases. It costs nothing.</string>
+    <string name="licences_warranty">There is no warranty, to the extent that the law allows. You are responsible for having the right to watch and share what you open.</string>
 </resources>

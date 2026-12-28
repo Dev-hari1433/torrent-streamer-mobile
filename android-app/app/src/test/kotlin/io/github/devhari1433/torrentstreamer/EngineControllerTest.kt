@@ -100,7 +100,7 @@ class EngineControllerTest {
     @Test
     fun `device state set earlier applies to the new engine before it opens`() = runTest {
         val c = controller()
-        c.setNetwork(NetworkState(true, false, true, "wlan0", 3))
+        c.setNetwork(NetworkState(true, false, true, false, "wlan0", 3))
         c.setMemoryPressure(2)
         c.setUploadLimit(99_000)
         c.open(magnet)
@@ -188,7 +188,7 @@ class EngineControllerTest {
         val c = controller()
         c.open(magnet)
         engines.single().deviceError = Exception("E_INTERNAL: panic")
-        c.setNetwork(NetworkState(true, false, true, "wlan0", 4))
+        c.setNetwork(NetworkState(true, false, true, false, "wlan0", 4))
         assertEquals("magnet ${magnet.uri}", engines.single().calls.last())
     }
 

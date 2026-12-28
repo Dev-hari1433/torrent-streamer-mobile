@@ -55,6 +55,9 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() = app.unbindService(connection)
 
+    /** Ends the stream and empties the cache. */
+    fun stop() = service.value?.controller?.stop()
+
     fun openText(text: String) {
         val magnet = magnetFrom(text)
         _badInput.value = magnet == null
