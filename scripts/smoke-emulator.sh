@@ -150,14 +150,22 @@ stop_command() {
 }
 
 swipe_away() {
+  # The order in which Android ends the activity and the service differs from time to time.
+  for _ in 1 2 3; do swipe_away_once || return 1; done
+}
+
+swipe_away_once() {
+  local ok=0
   start_film || return 1
   [ -n "$(sockets)" ] || { echo 'the socket check sees nothing while streaming' >&2; return 1; }
   [ -n "$(services)" ] || { echo 'the service check sees nothing while streaming' >&2; return 1; }
   remove_task || return 1
   # It takes 2 seconds on the busy emulator, and asking for it takes another one.
-  until_ok 10 'the service survived the removal of the task' '[ -z "$(services)" ]' || return 1
-  until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; return 1; }
-  [ -z "$(leftovers)" ] || { echo "left in the cache: $(leftovers)" >&2; return 1; }
+  until_ok 10 'the service survived the removal of the task' '[ -z "$(services)" ]' ||
+    { sh "dumpsys activity services $app; dumpsys activity processes $app" | head -120 >&2; ok=1; }
+  until_ok 3 'sockets survived the removal of the task' '[ -z "$(sockets)" ]' || { sockets >&2; ok=1; }
+  [ -z "$(leftovers)" ] || { echo "left in the cache: $(leftovers)" >&2; ok=1; }
+  return $ok
 }
 
 remove_task() {
