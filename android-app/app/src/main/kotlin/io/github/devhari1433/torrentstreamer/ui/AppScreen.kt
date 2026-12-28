@@ -84,7 +84,12 @@ private fun StreamScreens(model: AppViewModel, service: PlaybackService.LocalBin
     }
     val active = state.stage !is Stage.Idle && state.stage !is Stage.Failed
     if (active && state.waiting == Waiting.PERMISSION) {
-        MobileDataDialog(state, controller::allowMobileData, controller::waitForWifi)
+        MobileDataDialog(
+            state,
+            onAllow = controller::allowMobileData,
+            onAlways = { scope.launch { model.store.setMobileData(true) } },
+            onWait = controller::waitForWifi,
+        )
     }
 }
 
@@ -136,7 +141,7 @@ fun WaitingText(waiting: Waiting, onAllow: () -> Unit) {
 }
 
 @Composable
-private fun MobileDataDialog(state: StreamState, onAllow: () -> Unit, onWait: () -> Unit) {
+private fun MobileDataDialog(state: StreamState, onAllow: () -> Unit, onAlways: () -> Unit, onWait: () -> Unit) {
     val size = (state.stage as? Stage.Playing)?.file?.bytes
     AlertDialog(
         onDismissRequest = onWait,
@@ -148,7 +153,10 @@ private fun MobileDataDialog(state: StreamState, onAllow: () -> Unit, onWait: ()
             )
         },
         confirmButton = { Button(onAllow) { Text(stringResource(R.string.mobile_allow)) } },
-        dismissButton = { TextButton(onWait) { Text(stringResource(R.string.mobile_wait)) } },
+        dismissButton = {
+            TextButton(onWait) { Text(stringResource(R.string.mobile_wait)) }
+            TextButton(onAlways) { Text(stringResource(R.string.mobile_always)) }
+        },
     )
 }
 

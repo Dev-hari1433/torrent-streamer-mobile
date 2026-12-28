@@ -17,7 +17,7 @@ import (
 	"github.com/dev-hari1433/torrent-streamer-mobile/go-engine/testkit"
 )
 
-const online = `{"connected":true,"metered":false,"downloadsAllowed":true,"interfaceName":"","generation":1}`
+const online = `{"connected":true,"downloadsAllowed":true,"interfaceName":"","generation":1}`
 
 func TestMain(m *testing.M) {
 	tune = func(c *torrent.ClientConfig) {
@@ -177,7 +177,7 @@ func TestBadInput(t *testing.T) {
 	testkit.CheckLeaks(t)
 	for _, cfg := range []string{"", "[]", "{}", `{"contractVersion":2,"cacheDir":"/x"}`, `{"contractVersion":1}`,
 		`{"contractVersion":1,"cacheDir":"/x","listenPort":70000}`, `{"contractVersion":1,"cacheDir":"/x","uploadLimitBytesPerSec":1000}`,
-		`{"contractVersion":1,"cacheDir":"/x","maxPeersMetered":0}`, `{"contractVersion":1,"cacheDir":"/x","telemetryIntervalMs":1}`,
+		`{"contractVersion":1,"cacheDir":"/x","maxPeers":0}`, `{"contractVersion":1,"cacheDir":"/x","telemetryIntervalMs":1}`,
 		`{"contractVersion":1,"cacheDir":"/x","logLevel":"loud"}`} {
 		_, err := NewEngine(cfg, &listener{})
 		wantCode(t, err, "E_BAD_INPUT")

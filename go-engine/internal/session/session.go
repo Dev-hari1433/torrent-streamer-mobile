@@ -23,10 +23,9 @@ const (
 
 	// Many addresses from trackers and the DHT never answer. Trying many at once, and giving
 	// up on each soon, finds the peers that do within seconds.
-	halfOpen        = 100
-	halfOpenMetered = 40
-	dialsPerSecond  = 60
-	dialTimeout     = 6 * time.Second
+	halfOpen       = 100
+	dialsPerSecond = 60
+	dialTimeout    = 6 * time.Second
 )
 
 // Config is fixed for the life of a session.
@@ -37,8 +36,7 @@ type Config struct {
 	DHT, PEX, LSD     bool
 	UTP               bool
 	Upload            *rate.Limiter
-	MaxPeersUnmetered int
-	MaxPeersMetered   int
+	MaxPeers          int
 	TelemetryInterval time.Duration
 	Logger            *slog.Logger
 	// MetaTimeout defaults to 60 seconds.
@@ -52,7 +50,6 @@ type Config struct {
 // Network is the state of the device's default network.
 type Network struct {
 	Connected        bool   `json:"connected"`
-	Metered          bool   `json:"metered"`
 	DownloadsAllowed bool   `json:"downloadsAllowed"`
 	UploadPaused     bool   `json:"uploadPaused"`
 	InterfaceName    string `json:"interfaceName"`
@@ -136,9 +133,6 @@ func start(cfg Config, net Network, spec *torrent.TorrentSpec, private bool) (*S
 	cc.UploadRateLimiter = cfg.Upload
 	cc.EstablishedConnsPerTorrent = s.peerLimit()
 	cc.HalfOpenConnsPerTorrent = halfOpen
-	if net.Metered {
-		cc.HalfOpenConnsPerTorrent = halfOpenMetered
-	}
 	cc.TotalHalfOpenConns = 2 * halfOpen
 	cc.DialRateLimiter = rate.NewLimiter(dialsPerSecond, halfOpen)
 	cc.NominalDialTimeout = dialTimeout
@@ -278,12 +272,9 @@ func (s *Session) fail(c Code) {
 }
 
 func (s *Session) peerLimit() int {
-	n := s.cfg.MaxPeersUnmetered
+	n := s.cfg.MaxPeers
 	if s.boost {
 		n = max(n, boostedPeers)
-	}
-	if s.net.Metered {
-		n = s.cfg.MaxPeersMetered
 	}
 	switch {
 	case s.pressure >= 2:
@@ -309,13 +300,7 @@ func (s *Session) SetNetwork(n Network) {
 	if !moved || !n.Connected {
 		return
 	}
-	// Sockets of the old network are dead but would take minutes to time out. The library
-	// forgets a peer when its connection closes, so the peers are added again.
-	known := s.t.KnownSwarm()
-	for _, c := range s.t.PeerConns() {
-		c.Close()
-	}
-	s.t.AddPeers(known)
+	s.spawn(&s.wg, s.handover)
 	s.t.Reannounce()
 	if info := s.t.Info(); info != nil && isPrivate(info) {
 		return

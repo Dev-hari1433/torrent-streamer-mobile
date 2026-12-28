@@ -125,8 +125,7 @@ interface TorrentEngine {
   "enableLsd": true,
   "enableUtp": true,
   "uploadLimitBytesPerSec": 4194304,
-  "maxPeersUnmetered": 160,
-  "maxPeersMetered": 60,
+  "maxPeers": 160,
   "telemetryIntervalMs": 1000,
   "logLevel": "warn"
 }
@@ -157,7 +156,6 @@ interface TorrentEngine {
 ```json
 {
   "connected": true,
-  "metered": false,
   "downloadsAllowed": true,
   "uploadPaused": false,
   "interfaceName": "wlan0",
@@ -165,9 +163,9 @@ interface TorrentEngine {
 }
 ```
 
-`uploadPaused` stops all seeding while downloads go on. The app sets it on metered networks unless the user allows seeding there.
+`uploadPaused` stops all seeding while downloads go on. The app sets it on mobile data and metered Wi-Fi if the user has turned seeding off there.
 
-`generation` increases whenever the default network changes, which tells Go to drop dead sockets. Kotlin supplies `interfaceName` for LSD because listing network interfaces from Go is restricted on recent Android versions.
+`generation` increases whenever the default network changes, which tells Go to move its connections. Kotlin supplies `interfaceName` for LSD because listing network interfaces from Go is restricted on recent Android versions.
 
 ### 1.5 SelectFile result
 

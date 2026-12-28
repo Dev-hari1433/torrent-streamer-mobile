@@ -23,7 +23,7 @@ data class Settings(
     val mobileData: Boolean = false,
     /** Zero means no limit. */
     val uploadBytesPerSec: Long = DEFAULT_UPLOAD,
-    val uploadOnMobileData: Boolean = false,
+    val uploadOnMobileData: Boolean = true,
     /** Some routers and providers slow down uTP, or fail on its many small packets. */
     val utp: Boolean = true,
     /** The size of subtitles, where 1 is the size that Android suggests. */
@@ -94,7 +94,7 @@ class SettingsStore(context: Context) {
             noticeAccepted = p[NOTICE] ?: false,
             mobileData = p[MOBILE] ?: false,
             uploadBytesPerSec = p[UPLOAD] ?: DEFAULT_UPLOAD,
-            uploadOnMobileData = p[UPLOAD_MOBILE] ?: false,
+            uploadOnMobileData = p[UPLOAD_MOBILE] ?: true,
             utp = p[UTP] ?: true,
             subtitleScale = p[SUBTITLE_SCALE] ?: 1f,
             trackers = p[TRACKERS]?.lines()?.filter(String::isNotEmpty) ?: DEFAULT_TRACKERS,

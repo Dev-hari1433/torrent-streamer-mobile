@@ -228,6 +228,20 @@ class StreamingTest {
         // Behind the 64 MiB buffer, so this needs the mobile connection.
         seek(0.8)
         awaitPosition(185_000L..220_000L)
+
+        // Once it is always allowed, the film goes on from one network to the other and back.
+        view(argument("film"))
+        tap(By.text("Always allow"), 30_000)
+        awaitPlaying()
+        for ((on, place, range) in listOf(Triple(true, 0.4, 85_000L..125_000L), Triple(false, 0.8, 185_000L..220_000L))) {
+            wifi(on)
+            Thread.sleep(3_000)
+            assertAdvances("change of network")
+            // Out of the buffer, so this comes over the new network.
+            seek(place)
+            awaitPosition(range)
+        }
+        shot("always-allowed")
     }
 
     /** Everything that fingers do on the picture. */
@@ -562,7 +576,16 @@ class StreamingTest {
     private fun find(selector: BySelector, timeoutMs: Long = 30_000): UiObject2 =
         device.wait(Until.findObject(selector), timeoutMs) ?: throw AssertionError("not on the screen: $selector")
 
-    private fun tap(selector: BySelector, timeoutMs: Long = 30_000) = find(selector, timeoutMs).click()
+    private fun tap(selector: BySelector, timeoutMs: Long = 30_000) {
+        repeat(5) {
+            try {
+                return find(selector, timeoutMs).click()
+            } catch (_: StaleObjectException) {
+                // The screen was drawn anew between finding and touching, so nothing was touched.
+            }
+        }
+        throw AssertionError("changes all the time: $selector")
+    }
 
     private fun await(message: String, timeoutMs: Long, condition: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + timeoutMs

@@ -152,9 +152,9 @@ func TestNetworkChangesQuickly(t *testing.T) {
 		defer close(done)
 		rnd := rand.New(rand.NewPCG(1, 2))
 		for i := range 40 {
-			n := Network{Connected: rnd.IntN(4) > 0, Metered: rnd.IntN(3) == 0, Generation: int64(2 + i)}
-			n.DownloadsAllowed = n.Connected && (!n.Metered || rnd.IntN(2) == 0)
-			n.UploadPaused = n.Metered
+			n := Network{Connected: rnd.IntN(4) > 0, Generation: int64(2 + i)}
+			n.DownloadsAllowed = n.Connected && rnd.IntN(6) > 0
+			n.UploadPaused = rnd.IntN(3) == 0
 			h.SetNetwork(n)
 			time.Sleep(time.Duration(rnd.IntN(120)) * time.Millisecond)
 		}

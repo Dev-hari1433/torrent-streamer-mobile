@@ -22,8 +22,7 @@ data class EngineConfig(
     val enablePex: Boolean = true,
     val enableLsd: Boolean = true,
     val enableUtp: Boolean = true,
-    val maxPeersUnmetered: Int = 160,
-    val maxPeersMetered: Int = 60,
+    val maxPeers: Int = 160,
     val telemetryIntervalMs: Int = 1000,
     // The library logs infohashes.
     val logLevel: String = "off",
@@ -46,7 +45,6 @@ data class MemoryPolicy(
 @Serializable
 data class NetworkState(
     val connected: Boolean,
-    val metered: Boolean,
     val downloadsAllowed: Boolean,
     val uploadPaused: Boolean,
     val interfaceName: String,

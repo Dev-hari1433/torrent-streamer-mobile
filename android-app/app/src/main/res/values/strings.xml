@@ -31,9 +31,10 @@
     <string name="use_mobile_data">Use mobile data</string>
 
     <string name="mobile_title">Allow mobile data for this stream?</string>
-    <string name="mobile_text">You are not on unlimited Wi-Fi. Video uses a lot of data: a whole film can take several gigabytes.</string>
-    <string name="mobile_text_size">You are not on unlimited Wi-Fi. This video is %1$s.</string>
+    <string name="mobile_text">You are not on unlimited Wi-Fi. Video uses a lot of data: a whole film can take several gigabytes, and sharing with others while you watch adds to that.</string>
+    <string name="mobile_text_size">You are not on unlimited Wi-Fi. This video is %1$s, and sharing with others while you watch adds to that.</string>
     <string name="mobile_allow">Allow</string>
+    <string name="mobile_always">Always allow</string>
     <string name="mobile_wait">Wait for Wi-Fi</string>
 
     <string name="choose_title">Choose a video</string>
@@ -167,11 +168,11 @@
     <string name="upload_mb">%1$d MB/s</string>
     <string name="upload_unlimited">No limit</string>
     <string name="upload_mobile">Upload on mobile data</string>
-    <string name="upload_mobile_text">When off, the app only downloads on mobile data and limited Wi-Fi.</string>
+    <string name="upload_mobile_text">Keeps mobile data as fast as Wi-Fi, because most sharers send more to people who share. Turn this off to use less data.</string>
     <string name="utp_title">Use uTP</string>
     <string name="utp_text">Reaches sharers that TCP cannot. TCP always goes first. Turn this off if your router becomes slow. Applies to the next stream.</string>
     <string name="mobile_setting">Always allow mobile data</string>
-    <string name="mobile_setting_text">When off, the app asks for each stream.</string>
+    <string name="mobile_setting_text">A film goes on without a question when you leave Wi-Fi. When off, the app asks for each stream.</string>
     <string name="trackers_title">Extra trackers</string>
     <string name="trackers_text">Used to find people for public torrents, one address per line, up to 20. Changes apply to the next stream.</string>
     <string name="trackers_label">Tracker addresses</string>

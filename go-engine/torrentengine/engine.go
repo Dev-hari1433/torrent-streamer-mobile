@@ -71,8 +71,7 @@ type config struct {
 	EnableLsd              bool     `json:"enableLsd"`
 	EnableUtp              bool     `json:"enableUtp"`
 	UploadLimitBytesPerSec int64    `json:"uploadLimitBytesPerSec"`
-	MaxPeersUnmetered      int      `json:"maxPeersUnmetered"`
-	MaxPeersMetered        int      `json:"maxPeersMetered"`
+	MaxPeers               int      `json:"maxPeers"`
 	TelemetryIntervalMs    int      `json:"telemetryIntervalMs"`
 	LogLevel               string   `json:"logLevel"`
 }
@@ -132,7 +131,7 @@ func CleanStaleCache(cacheDir string) (err error) {
 
 func parseConfig(raw string) (config, error) {
 	c := config{
-		EnableUtp: true, UploadLimitBytesPerSec: 4 << 20, MaxPeersUnmetered: 160, MaxPeersMetered: 60,
+		EnableUtp: true, UploadLimitBytesPerSec: 4 << 20, MaxPeers: 160,
 		TelemetryIntervalMs: 1000, LogLevel: "warn",
 	}
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
@@ -147,8 +146,8 @@ func parseConfig(raw string) (config, error) {
 		return c, fail(session.BadInput, "listenPort %d", c.ListenPort)
 	case c.UploadLimitBytesPerSec != 0 && c.UploadLimitBytesPerSec < minUploadLimit:
 		return c, fail(session.BadInput, "uploadLimitBytesPerSec below %d", minUploadLimit)
-	case c.MaxPeersUnmetered < 1 || c.MaxPeersMetered < 1 || c.MaxPeersUnmetered > 500 || c.MaxPeersMetered > 500:
-		return c, fail(session.BadInput, "peer limits must be 1 to 500")
+	case c.MaxPeers < 1 || c.MaxPeers > 500:
+		return c, fail(session.BadInput, "maxPeers must be 1 to 500")
 	case c.TelemetryIntervalMs < 100 || c.TelemetryIntervalMs > 60_000:
 		return c, fail(session.BadInput, "telemetryIntervalMs must be 100 to 60000")
 	}
@@ -226,7 +225,7 @@ func (e *Engine) open(start func(session.Config, session.Network) (*session.Sess
 	s, err := start(session.Config{
 		CacheDir: e.cfg.CacheDir, ListenPort: e.cfg.ListenPort, Trackers: e.cfg.BundledTrackers,
 		DHT: e.cfg.EnableDht, PEX: e.cfg.EnablePex, LSD: e.cfg.EnableLsd, UTP: e.cfg.EnableUtp, Upload: e.upload,
-		MaxPeersUnmetered: e.cfg.MaxPeersUnmetered, MaxPeersMetered: e.cfg.MaxPeersMetered,
+		MaxPeers:          e.cfg.MaxPeers,
 		TelemetryInterval: time.Duration(e.cfg.TelemetryIntervalMs) * time.Millisecond,
 		Logger:            e.logger, Tune: tune, Emit: e.events.session(id),
 	}, e.net)

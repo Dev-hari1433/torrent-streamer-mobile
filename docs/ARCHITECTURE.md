@@ -271,11 +271,11 @@ If the player asks for metadata outside those ranges, its own Range request move
 
 **Slow peers.** Twice a second the scheduler checks the blocking piece. A connection is closed (`PeerConn.Close`) if it has owed blocks of that piece for 1.5 seconds and in that time delivered nothing, or less than a quarter of what the best connection did. Its requests then go to the other peers. The engine learns who owes what from the library's request callbacks. At most two are closed per interval, and a connection that is known to work is always kept.
 
-**Peer limits.** Wi-Fi or Ethernet: 160 connections, up to 200 while the player is stalled. Metered or cellular: 60. On memory pressure: 45, then 25. Up to 100 dials run at once (40 on metered networks), 60 new ones per second, and each has 6 seconds. Connections are made while the user still picks a file, so the swarm is warm when playback begins.
+**Peer limits.** 160 connections, up to 200 while the player is stalled, on every kind of network. On memory pressure: 45, then 25. Up to 100 dials run at once, 60 new ones per second, and each has 6 seconds. Connections are made while the user still picks a file, so the swarm is warm when playback begins.
 
 **Transport.** TCP starts first. uTP dials wait a moment, so uTP is used where TCP does not get through. A setting turns uTP off. The kernel sizes TCP buffers itself, beyond what an app may set, and stops doing so once an app sets one, so we leave them alone. The UDP socket asks for 4 MiB.
 
-**Seeding.** Most peers are downloaders that serve those who serve them. The limit is 4 MB/s by default and can be set from 256 KB/s to unlimited. Seeding stops on metered networks unless the user allows it.
+**Seeding.** Most peers are downloaders that serve those who serve them. The limit is 4 MB/s by default and can be set from 256 KB/s to unlimited. It is the same on mobile data, where a setting can turn seeding off.
 
 **No limit on unverified bytes.** `MaxUnverifiedBytes` stays 0, which means unlimited. The window already bounds what is in flight, and a second limit could only stop requests early.
 
@@ -389,8 +389,8 @@ Levels relax one step after 60 quiet seconds.
 
 | Change | Behaviour |
 |---|---|
-| Wi-Fi to cellular or to metered Wi-Fi, or starting on one | Pause downloading unless the user allows mobile data (off by default) and show a one-tap "Allow mobile data for this stream?" dialog. The answer holds for that stream. If allowed, apply the metered peer limit. Nothing is opened before the answer, as even the metadata lookup uses data |
-| Any change of default network | Old sockets are dead. Close all peer connections, add the known peers again (the library forgets a peer when its connection closes), call `Reannounce()`, and re-announce to DHT. LSD keeps the interface it had when the stream opened, which the library cannot change later |
+| Wi-Fi to cellular or to metered Wi-Fi, or starting on one | Pause downloading unless the user allows mobile data (off by default) and show a one-tap "Allow mobile data for this stream?" dialog. The answer holds for that stream, or for good with "Always allow". Speed and peer limits are the same as on Wi-Fi. Nothing is opened before the answer, as even the metadata lookup uses data |
+| Any change of default network | Move the peer connections (`handover.go`). Those that deliver nothing close at once. The others go on for up to 5 seconds, the fastest for the longest, as Android keeps a working old network for up to 30 seconds and new peers need time before they send. One that delivers nothing for 0.75 seconds is taken for dead and closes. Each peer is added again when its connection closes, because the library forgets it. Call `Reannounce()` and re-announce to DHT. LSD keeps the interface it had when the stream opened, which the library cannot change later |
 | Network lost | Keep the ring; playback continues from it; show "offline" when it runs dry |
 | VPN on or off | Treated as a network change |
 

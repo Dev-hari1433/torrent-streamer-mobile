@@ -104,8 +104,10 @@ class PoliciesTest {
         t.capabilities(cellular = false, metered = false)
         assertEquals(1L, t.connection.value.generation)
 
+        // Nothing stops between the two networks.
         t.available("cell")
-        assertFalse(t.connection.value.connected)
+        assertTrue(t.connection.value.connected)
+        assertFalse(t.connection.value.costly)
         assertEquals(1L, t.connection.value.generation)
         t.capabilities(cellular = true, metered = true)
         assertEquals(2L, t.connection.value.generation)
